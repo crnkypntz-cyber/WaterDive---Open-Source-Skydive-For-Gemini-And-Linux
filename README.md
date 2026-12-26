@@ -122,22 +122,26 @@ Switch between `Safe` and `LIVE` anytime by clicking the **`Safe` / `LIVE`** but
 
 ## Quick Start (5 Minutes)
 
-### 1. Clone and create a virtual environment
+### 1. Clone 
 
 ```bash
 git clone https://github.com/crnkypntz-cyber/WaterDive---Open-Source-Skydive-For-Gemini-And-Linux.git
 cd WaterDive---Open-Source-Skydive-For-Gemini-And-Linux
 
-python3 -m venv .venv
-source .venv/bin/activate
 ```
 
 ### 2. Choose Cloud API key(s), Local AI, or both
-
+for non Gemini AI keys
 ```bash
-cp .env.example .env
+cp .env.example .env 
 ```
-
+next
+```bash
+ cd ~/WaterDive---Open-Source-Skydive-For-Gemini-And-Linux
+source .venv/bin/activate.fish
+set -x GEMINI_API_KEY "your-old-key-here"
+python waterdive_ui.py
+```
 - **Cloud:** Set `GEMINI_API_KEY` and/or `ANTHROPIC_API_KEY` in `.env`.
 - **Local / Ollama:** No API key required! Just start Ollama or your local server (see next section).
 
