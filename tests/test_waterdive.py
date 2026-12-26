@@ -321,15 +321,89 @@ def test_right_alt_tap_to_speak_detector_and_defaults() -> None:
     assert det.handle_key(100, 0, now=4.0) is False
 
 
+def test_ollama_and_local_providers_and_system_prompt() -> None:
+    from waterdive_core.config import DEFAULT_SYSTEM_PROMPT, models_for
+    from waterdive_core.providers import OllamaProvider, OpenAICompatLocalProvider, create_provider
+    from waterdive_core.providers.ollama import _extract_json_object, _parse_model_turn
+
+    # Unified system prompt clearly communicates vision, mouse/keyboard, voice/TTS, and loop abilities.
+    for phrase in ("Live Desktop Vision", "Full Mouse Control", "Full Keyboard Control", "Right Alt", "TTS"):
+        assert phrase in DEFAULT_SYSTEM_PROMPT
+
+    assert "qwen3-vl:8b" in models_for("ollama")
+    assert "gemma3:12b" in models_for("ollama")
+    assert "gpt-oss:20b" in models_for("ollama")
+
+    frame = ScreenFrame(
+        data=b"fakejpg",
+        mime_type="image/jpeg",
+        display_width=1920,
+        display_height=1080,
+        sent_width=1280,
+        sent_height=720,
+    )
+
+    # Strip <think>...</think> and parse fenced JSON cleanly.
+    raw = '<think>Checking screen layout...</think>\n```json\n{"say": "Clicking Submit.", "done": false, "actions": [{"kind": "click", "x": 500, "y": 500, "intent": "Click Submit"}]}\n```'
+    assert _extract_json_object(raw)["say"] == "Clicking Submit."
+    turn = _parse_model_turn(raw, frame, provider_name="ollama")
+    assert turn.text == "Clicking Submit." and not turn.done
+    assert turn.actions[0].kind == "click"
+    assert (turn.actions[0].x, turn.actions[0].y) == (960, 540)
+
+    # Plain prose reply degrades gracefully to spoken finish.
+    plain = _parse_model_turn("<think>Done</think> All finished!", frame, provider_name="ollama")
+    assert plain.done is True and plain.actions == [] and plain.text == "All finished!"
+
+    # Test OllamaProvider request shape and image pruning without hitting the network.
+    sent_requests: list[tuple[str, dict, dict | None]] = []
+
+    def fake_http(url, *, payload=None, headers=None, timeout=120.0):
+        sent_requests.append((url, payload or {}, headers))
+        if "/api/chat" in url:
+            return {"message": {"content": '{"say": "Done", "done": true, "actions": []}'}}
+        return {"choices": [{"message": {"content": '{"say": "Local done", "done": true, "actions": []}'}}]}
+
+    ol_cfg = Config(provider="ollama", model="qwen3-vl:8b", api_base="http://127.0.0.1:11434")
+    ol_prov = create_provider(ol_cfg)
+    assert isinstance(ol_prov, OllamaProvider)
+    with patch("waterdive_core.providers.ollama._http_json", side_effect=fake_http):
+        t1 = ol_prov.start_task("Open settings", frame)
+        assert t1.done is True and t1.text == "Done"
+    assert sent_requests[0][0] == "http://127.0.0.1:11434/api/chat"
+    assert sent_requests[0][1]["model"] == "qwen3-vl:8b"
+    assert "YOUR POWER, PROCESSING & ABILITIES" in sent_requests[0][1]["messages"][0]["content"]
+    assert "LOCAL AI ACTION OUTPUT CONTRACT" in sent_requests[0][1]["messages"][0]["content"]
+
+    # Test OpenAICompatLocalProvider (LM Studio / llama.cpp / vLLM) with bearer token.
+    loc_cfg = Config(
+        provider="local",
+        model="gpt-oss-20b",
+        api_base="http://127.0.0.1:1234/v1/",
+        api_key="tok-123",
+    )
+    loc_prov = create_provider(loc_cfg)
+    assert isinstance(loc_prov, OpenAICompatLocalProvider)
+    with patch("waterdive_core.providers.ollama._http_json", side_effect=fake_http):
+        t2 = loc_prov.start_task("Check screen", frame)
+        assert t2.done is True and t2.text == "Local done"
+    assert sent_requests[1][0] == "http://127.0.0.1:1234/v1/chat/completions"
+    assert sent_requests[1][2] == {"Authorization": "Bearer tok-123"}
+    user_parts = sent_requests[1][1]["messages"][1]["content"]
+    assert user_parts[1]["type"] == "image_url"
+    assert user_parts[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
 def test_cli_check_and_mock_run(capsys) -> None:
     rc = waterdive.main(["--check", "--backend", "mock"])
     assert rc == 0
     out = capsys.readouterr().out
     assert "WaterDive" in out
     assert "Gemini" in out and "Claude" in out
+    assert "Ollama" in out and "Local OpenAI API" in out
     assert "Right Alt" in out
 
-    rc_custom = waterdive.main(["--check", "--backend", "mock", "--ptt-key", "f9"])
+    rc_custom = waterdive.main(["--check", "--backend", "mock", "--ptt-key", "f9", "--provider", "ollama", "--base-url", "http://127.0.0.1:11434"])
     assert rc_custom == 0
     assert "F9" in capsys.readouterr().out
 

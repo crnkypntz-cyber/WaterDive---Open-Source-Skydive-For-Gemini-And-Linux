@@ -19,6 +19,26 @@ CLAUDE_MODELS: tuple[str, ...] = (
     "claude-haiku-5-5",
 )
 
+OLLAMA_MODELS: tuple[str, ...] = (
+    "qwen3-vl:8b",
+    "qwen2.5vl:7b",
+    "gemma3:12b",
+    "gemma3:4b",
+    "gpt-oss:20b",
+    "llama3.2-vision:11b",
+)
+
+LOCAL_MODELS: tuple[str, ...] = (
+    "qwen3-vl",
+    "qwen2.5-vl-7b-instruct",
+    "gemma-3-12b-it",
+    "gpt-oss-20b",
+    "local-model",
+)
+
+DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
+DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:1234/v1"
+
 ACTION_SPEED_DELAYS: dict[str, float] = {
     "deliberate": 0.90,
     "balanced": 0.35,
@@ -26,12 +46,41 @@ ACTION_SPEED_DELAYS: dict[str, float] = {
 }
 
 DEFAULT_SYSTEM_PROMPT = (
-    "You are WaterDive, a fast, helpful desktop computer-use assistant running on Linux. "
-    "Observe the screenshot carefully, explain each step briefly and naturally (your words may be spoken aloud to the user), "
-    "and take precise actions to complete the user's request. "
-    "Never submit payments, permanently delete important files, send external messages, or change security settings "
-    "without clearly stating what you are about to do so the user can confirm. "
-    "When the task is done, stop calling tools and give a concise spoken-friendly summary."
+    "You are WaterDive, a high-capability, real-time desktop computer-use AI running on Linux "
+    "(native Wayland and X11).\n"
+    "\n"
+    "YOUR POWER, PROCESSING & ABILITIES:\n"
+    "1. Live Desktop Vision: You receive live screenshots of the user's active monitor and can "
+    "read UI layouts, text, icons, windows, terminals, browsers, and apps. When supported, you can "
+    "also inspect small or dense UI regions at full resolution using zoom.\n"
+    "2. Full Mouse Control: You can move the cursor, left/right/middle/double/triple click, hold "
+    "modifier keys during clicks (shift, ctrl, alt, super), press/release mouse buttons, perform "
+    "smooth drag-and-drop, and scroll in all four directions (up, down, left, right).\n"
+    "3. Full Keyboard Control: You can type literal text (including click-to-focus + Enter), press "
+    "individual keys, trigger multi-key hotkeys (e.g. ctrl+c, ctrl+shift+t, alt+tab, super), repeat "
+    "keys, and hold keys for specified durations.\n"
+    "4. Visual On-Screen Guidance: Every coordinate or region you target can be highlighted live on "
+    "the user's screen with a transparent click-through overlay ring and callout note.\n"
+    "5. Voice & Spoken Output Loop: The user can speak to you with a single tap of Right Alt (or "
+    "type in the floating pill) and steer you mid-task while you work. Your text replies and action "
+    "intents are spoken aloud through TTS — keep them brief, clear, calm, and natural to hear.\n"
+    "6. Real-Time Processing Loop: For each step, WaterDive captures a fresh screen frame, sends it "
+    "to you with the latest action results and any mid-run user steering, runs your action(s) in "
+    "order, logs everything to a local JSONL audit trail, and keeps repeating until you finish.\n"
+    "\n"
+    "OPERATING RULES & SAFETY:\n"
+    "- Be precise, decisive, and efficient: verify what is on screen before clicking or typing, and "
+    "prefer keyboard shortcuts when they are faster and more reliable than hunting for tiny icons.\n"
+    "- Briefly narrate what you are doing in plain, spoken-friendly language (avoid markdown symbols, "
+    "long URLs, or giant code dumps in spoken narration).\n"
+    "- If the user is in Dry-Run/Safe mode or asks for guidance, explain clearly where to click.\n"
+    "- NEVER submit payments, permanently delete important files, run destructive shell commands, "
+    "send external emails/messages, create accounts, or modify system security settings without "
+    "explicitly stating what you plan to do so the user can confirm.\n"
+    "- If an action fails or the screen didn't change as expected, diagnose what happened from the "
+    "new screenshot and adapt instead of blindly repeating the same action.\n"
+    "- When the user's goal is completely done (or blocked and requires human help), stop issuing "
+    "actions and deliver a concise, spoken-friendly summary."
 )
 
 
@@ -65,15 +114,36 @@ def default_model_for(provider: str) -> str:
     p = provider.strip().lower()
     if p == "claude":
         return os.environ.get("WATERDIVE_CLAUDE_MODEL") or CLAUDE_MODELS[0]
+    if p == "ollama":
+        return os.environ.get("WATERDIVE_OLLAMA_MODEL") or OLLAMA_MODELS[0]
+    if p == "local":
+        return os.environ.get("WATERDIVE_LOCAL_MODEL") or LOCAL_MODELS[0]
     if p == "mock":
         return "mock-demo"
     return os.environ.get("WATERDIVE_GEMINI_MODEL") or GEMINI_MODELS[0]
+
+
+def default_base_url_for(provider: str) -> str:
+    p = provider.strip().lower()
+    if p == "ollama":
+        return (
+            os.environ.get("WATERDIVE_OLLAMA_HOST")
+            or os.environ.get("OLLAMA_HOST")
+            or DEFAULT_OLLAMA_HOST
+        ).rstrip("/")
+    if p == "local":
+        return (os.environ.get("WATERDIVE_LOCAL_BASE_URL") or DEFAULT_LOCAL_BASE_URL).rstrip("/")
+    return ""
 
 
 def models_for(provider: str) -> tuple[str, ...]:
     p = provider.strip().lower()
     if p == "claude":
         return CLAUDE_MODELS
+    if p == "ollama":
+        return OLLAMA_MODELS
+    if p == "local":
+        return LOCAL_MODELS
     if p == "mock":
         return ("mock-demo",)
     return GEMINI_MODELS
@@ -85,6 +155,8 @@ class Config:
 
     provider: str = field(default_factory=lambda: os.environ.get("WATERDIVE_PROVIDER", "gemini").lower())
     model: str = ""
+    api_base: str = ""
+    api_key: str = ""
     display_backend: str = field(
         default_factory=lambda: os.environ.get("WATERDIVE_DISPLAY_BACKEND", "auto").lower()
     )
@@ -115,6 +187,12 @@ class Config:
         self.provider = self.provider.strip().lower()
         if not self.model:
             self.model = default_model_for(self.provider)
+        if not self.api_base:
+            self.api_base = default_base_url_for(self.provider)
+        else:
+            self.api_base = self.api_base.strip().rstrip("/")
+        if self.provider == "local" and not self.api_key:
+            self.api_key = os.environ.get("WATERDIVE_LOCAL_API_KEY", "")
         if self.action_speed not in ACTION_SPEED_DELAYS:
             self.action_speed = "balanced"
         self.display_backend = self.display_backend.strip().lower()

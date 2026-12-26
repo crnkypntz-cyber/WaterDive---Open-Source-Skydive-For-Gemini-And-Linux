@@ -36,7 +36,7 @@ from .audio import (
     detect_available_tts,
 )
 from .backends import create_backend, detect_session_type
-from .config import Config, default_model_for, models_for
+from .config import Config, default_base_url_for, default_model_for, models_for
 from .engine import WaterDiveEngine
 from .hotkeys import (
     EVDEV_KEY_CODES,
@@ -375,7 +375,7 @@ class WaterDiveWindow(QWidget):
         row1 = QHBoxLayout()
         row1.addWidget(QLabel("Provider:"))
         self.provider_cb = QComboBox()
-        self.provider_cb.addItems(["gemini", "claude", "mock"])
+        self.provider_cb.addItems(["gemini", "claude", "ollama", "local", "mock"])
         self.provider_cb.setCurrentText(self.config.provider)
         self.provider_cb.currentTextChanged.connect(self._on_provider_changed)
         row1.addWidget(self.provider_cb)
@@ -392,6 +392,18 @@ class WaterDiveWindow(QWidget):
         self.backend_cb.setCurrentText(self.config.display_backend)
         row1.addWidget(self.backend_cb)
         d_lay.addLayout(row1)
+
+        url_row = QHBoxLayout()
+        self.url_label = QLabel("Local URL:")
+        url_row.addWidget(self.url_label)
+        self.base_url_edit = QLineEdit()
+        self.base_url_edit.setPlaceholderText("http://127.0.0.1:11434 (Ollama) or http://127.0.0.1:1234/v1 (LM Studio/llama.cpp)")
+        self.base_url_edit.setText(self.config.api_base or default_base_url_for(self.config.provider))
+        url_row.addWidget(self.base_url_edit, 1)
+        is_local = self.config.provider in {"ollama", "local"}
+        self.url_label.setVisible(is_local)
+        self.base_url_edit.setVisible(is_local)
+        d_lay.addLayout(url_row)
 
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("Speed:"))
@@ -475,6 +487,12 @@ class WaterDiveWindow(QWidget):
 
     def _on_provider_changed(self, provider: str) -> None:
         self._populate_models(provider)
+        is_local = provider in {"ollama", "local"}
+        if hasattr(self, "url_label"):
+            self.url_label.setVisible(is_local)
+            self.base_url_edit.setVisible(is_local)
+            if is_local:
+                self.base_url_edit.setText(default_base_url_for(provider))
         self._refresh_status_line()
 
     def _on_tts_engine_changed(self, engine: str) -> None:
@@ -621,6 +639,8 @@ class WaterDiveWindow(QWidget):
         return Config(
             provider=self.provider_cb.currentText().strip().lower(),
             model=self.model_cb.currentText().strip(),
+            api_base=self.base_url_edit.text().strip() if hasattr(self, "base_url_edit") else self.config.api_base,
+            api_key=self.config.api_key,
             display_backend=self.backend_cb.currentText().strip().lower(),
             monitor=self.monitor_sb.value(),
             max_steps=self.steps_sb.value(),

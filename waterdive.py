@@ -19,18 +19,25 @@ from waterdive_core.audio import (
 from waterdive_core.backends import create_backend, detect_session_type
 from waterdive_core.engine import WaterDiveEngine
 from waterdive_core.hotkeys import detect_global_hotkey_support, normalize_ptt_key, ptt_key_label
-from waterdive_core.providers import provider_status
+from waterdive_core.providers import probe_local_endpoint, probe_ollama, provider_status
 
 
 def build_parser(*, default_backend: str = "auto", include_prompt: bool = True, description: str | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=description
-        or "WaterDive: lightweight open-source Skydive alternative for Linux (Gemini & Claude)."
+        or "WaterDive: lightweight open-source Skydive alternative for Linux (Gemini, Claude, Ollama & Local AI)."
     )
     if include_prompt:
         parser.add_argument("prompt", nargs="?", help="Task instruction for the AI agent.")
-    parser.add_argument("--provider", choices=["gemini", "claude", "mock"], default=None, help="AI provider (default: gemini).")
-    parser.add_argument("--model", default="", help="Override model ID (e.g. gemini-helium, claude-sonnet-5-6).")
+    parser.add_argument(
+        "--provider",
+        choices=["gemini", "claude", "ollama", "local", "mock"],
+        default=None,
+        help="AI provider (default: gemini). Use `ollama` for Ollama or `local` for LM Studio/llama.cpp/vLLM.",
+    )
+    parser.add_argument("--model", default="", help="Override model ID (e.g. gemini-helium, claude-sonnet-5-6, qwen3-vl:8b, gemma3:12b, gpt-oss:20b).")
+    parser.add_argument("--base-url", default="", help="Base URL for Ollama (http://127.0.0.1:11434) or OpenAI-compatible local server (http://127.0.0.1:1234/v1).")
+    parser.add_argument("--api-key", default="", help="Optional bearer token for local OpenAI-compatible servers.")
     parser.add_argument(
         "--backend",
         choices=["auto", "wayland", "x11", "mock"],
@@ -77,6 +84,10 @@ def args_to_config(args: argparse.Namespace) -> Config:
         kwargs["provider"] = args.provider
     if args.model:
         kwargs["model"] = args.model
+    if args.base_url:
+        kwargs["api_base"] = args.base_url
+    if args.api_key:
+        kwargs["api_key"] = args.api_key
     if args.piper_model:
         kwargs["piper_model"] = args.piper_model
     if args.ptt_key is not None:
@@ -88,6 +99,8 @@ def print_doctor(config: Config) -> None:
     session = detect_session_type()
     backend = create_backend(config)
     pstat = provider_status()
+    ol = probe_ollama(config.api_base if config.provider == "ollama" else None, timeout=0.6)
+    loc = probe_local_endpoint(config.api_base if config.provider == "local" else None, timeout=0.6)
     caps = backend.capabilities()
     print(f"WaterDive v{__version__}")
     print(f"  Session detected : {session}")
@@ -95,6 +108,10 @@ def print_doctor(config: Config) -> None:
     print(f"  Mode             : {'DRY-RUN (no OS input)' if config.dry_run else ('LIVE + CONFIRM' if config.confirm else 'LIVE (auto mouse/keyboard)')}")
     print(f"  Gemini           : sdk={'yes' if pstat['gemini']['sdk'] else 'no'}, key={'yes' if pstat['gemini']['api_key'] else 'no'}")
     print(f"  Claude           : sdk={'yes' if pstat['claude']['sdk'] else 'no'}, key={'yes' if pstat['claude']['api_key'] else 'no'}")
+    ol_models = f" ({', '.join(ol['models'][:4])})" if ol["models"] else ""
+    print(f"  Ollama           : {'online' if ol['reachable'] else 'offline'} at {ol['host']}{ol_models}")
+    loc_models = f" ({', '.join(loc['models'][:4])})" if loc["models"] else ""
+    print(f"  Local OpenAI API : {'online' if loc['reachable'] else 'offline'} at {loc['base_url']}{loc_models}")
     print(f"  Mic input        : {'ready' if detect_audio_input_available() else 'missing (pip install sounddevice numpy)'}")
     print(f"  Tap-to-speak key : {ptt_key_label(config.ptt_key)} ({detect_global_hotkey_support()})")
     print(f"  STT engine       : {detect_available_stt()}")
