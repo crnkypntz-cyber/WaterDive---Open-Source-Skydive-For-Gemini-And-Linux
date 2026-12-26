@@ -8,9 +8,9 @@ from pathlib import Path
 
 GEMINI_MODELS: tuple[str, ...] = (
     "gemini-helium",
+    "gemini-3.5-flash-lite",
     "gemini-4-carbon",
     "gemini-4-neon",
-    "gemini-2.5-flash",
 )
 
 CLAUDE_MODELS: tuple[str, ...] = (

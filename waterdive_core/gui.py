@@ -264,9 +264,10 @@ class WaterDiveWindow(QWidget):
         self.setStyleSheet(_STYLE)
 
         self._build_ui()
+        self._user_moved = False
         self._start_hotkey_listener(self._ptt_key)
         self._refresh_status_line()
-        self._position_top_center()
+        self._position_bottom_center()
 
         # In-window Right Alt tap-to-speak fallback (works even without evdev).
         app = QApplication.instance()
@@ -285,9 +286,16 @@ class WaterDiveWindow(QWidget):
         # ---- Floating Pill ----
         self.pill = QWidget(self)
         self.pill.setObjectName("PillRoot")
+        self.pill.setCursor(Qt.CursorShape.OpenHandCursor)
         pill_row = QHBoxLayout(self.pill)
-        pill_row.setContentsMargins(12, 8, 10, 8)
+        pill_row.setContentsMargins(10, 8, 10, 8)
         pill_row.setSpacing(7)
+
+        self.drag_handle = QLabel("⋮⋮", self.pill)
+        self.drag_handle.setObjectName("MutedLabel")
+        self.drag_handle.setToolTip("Drag to move WaterDive anywhere on screen")
+        self.drag_handle.setCursor(Qt.CursorShape.OpenHandCursor)
+        pill_row.addWidget(self.drag_handle)
 
         self.status_dot = StatusDot(self.pill)
         pill_row.addWidget(self.status_dot)
@@ -346,9 +354,9 @@ class WaterDiveWindow(QWidget):
         self.stop_btn.clicked.connect(self._on_stop)
         pill_row.addWidget(self.stop_btn)
 
-        self.drawer_btn = QPushButton("▾", self.pill)
+        self.drawer_btn = QPushButton("▴", self.pill)
         self.drawer_btn.setFixedWidth(28)
-        self.drawer_btn.setToolTip("Expand settings & log drawer")
+        self.drawer_btn.setToolTip("Expand settings & log drawer upward")
         self.drawer_btn.clicked.connect(self._on_toggle_drawer)
         pill_row.addWidget(self.drawer_btn)
 
@@ -358,9 +366,7 @@ class WaterDiveWindow(QWidget):
         self.quit_btn.clicked.connect(self.close)
         pill_row.addWidget(self.quit_btn)
 
-        outer.addWidget(self.pill)
-
-        # ---- Confirmation Banner (hidden unless needed) ----
+        # ---- Confirmation Banner (hidden unless needed; sits above pill) ----
         self.confirm_bar = QFrame(self)
         self.confirm_bar.setObjectName("ConfirmBar")
         c_row = QHBoxLayout(self.confirm_bar)
@@ -377,9 +383,8 @@ class WaterDiveWindow(QWidget):
         c_row.addWidget(approve_btn)
         c_row.addWidget(deny_btn)
         self.confirm_bar.hide()
-        outer.addWidget(self.confirm_bar)
 
-        # ---- Expandable Control Drawer ----
+        # ---- Expandable Control Drawer (sits above pill so it opens upward) ----
         self.drawer = QWidget(self)
         self.drawer.setObjectName("DrawerFrame")
         d_lay = QVBoxLayout(self.drawer)
@@ -447,7 +452,7 @@ class WaterDiveWindow(QWidget):
 
         row2.addWidget(QLabel("STT:"))
         self.stt_cb = QComboBox()
-        self.stt_cb.addItems(["auto", "gemini", "faster-whisper", "speech_recognition", "off"])
+        self.stt_cb.addItems(["auto", "direct", "gemini", "faster-whisper", "speech_recognition", "off"])
         self.stt_cb.setCurrentText(self.config.stt_engine)
         self.stt_cb.currentTextChanged.connect(self._on_stt_engine_changed)
         row2.addWidget(self.stt_cb)
@@ -491,7 +496,10 @@ class WaterDiveWindow(QWidget):
         d_lay.addWidget(self.status_line)
 
         self.drawer.hide()
+        # Bottom-anchored stacking: drawer and confirm bar expand upward above the pill.
         outer.addWidget(self.drawer)
+        outer.addWidget(self.confirm_bar)
+        outer.addWidget(self.pill)
 
     def _populate_models(self, provider: str, selected: str = "") -> None:
         self.model_cb.clear()
@@ -562,15 +570,25 @@ class WaterDiveWindow(QWidget):
             f"Session: {session} | Gemini: {g_ok} | Claude: {c_ok} | Mic: {mic_ok} | STT: {stt_eng} | TTS: {tts_eng} | Tap-to-speak: {hk_msg} | Stop: Esc×2"
         )
 
-    def _position_top_center(self) -> None:
+    def _position_bottom_center(self) -> None:
         self.adjustSize()
         screen = QApplication.primaryScreen()
         if not screen:
             return
         geo = screen.availableGeometry()
         x = geo.x() + (geo.width() - self.width()) // 2
-        y = geo.y() + 18
+        y = geo.y() + geo.height() - self.height() - 14
         self.move(x, y)
+
+    def _resize_anchored(self) -> None:
+        """Resize while keeping the bottom edge pinned above the taskbar (or where dragged)."""
+        old_bottom = self.y() + self.height()
+        old_center_x = self.x() + self.width() // 2
+        self.adjustSize()
+        if self._user_moved:
+            self.move(old_center_x - self.width() // 2, max(0, old_bottom - self.height()))
+        else:
+            self._position_bottom_center()
 
     def _append_log(self, msg: str) -> None:
         self.log_view.appendPlainText(msg)
@@ -595,8 +613,8 @@ class WaterDiveWindow(QWidget):
     def _on_toggle_drawer(self) -> None:
         show = not self.drawer.isVisible()
         self.drawer.setVisible(show)
-        self.drawer_btn.setText("▴" if show else "▾")
-        self.adjustSize()
+        self.drawer_btn.setText("▾" if show else "▴")
+        self._resize_anchored()
 
     def _on_toggle_tts(self) -> None:
         self.tts.enabled = not self.tts.enabled
@@ -612,21 +630,33 @@ class WaterDiveWindow(QWidget):
             except Exception as exc:
                 self._append_log(f"[MIC ERR] {exc}")
                 self.drawer.show()
-                self.drawer_btn.setText("▴")
-                self.adjustSize()
+                self.drawer_btn.setText("▾")
+                self._resize_anchored()
                 return
             self.mic_btn.setObjectName("MicBtnActive")
             self.mic_btn.setText("Rec")
             self.mic_btn.style().unpolish(self.mic_btn)
             self.mic_btn.style().polish(self.mic_btn)
             self._set_state("listening")
-            self._append_log("[MIC] Listening… click Rec again to send.")
+            self._append_log("[MIC] Listening… tap Right Alt or click Rec to send.")
         else:
             wav_bytes = self.recorder.stop()
             self.mic_btn.setObjectName("")
             self.mic_btn.setText("Mic")
             self.mic_btn.style().unpolish(self.mic_btn)
             self.mic_btn.style().polish(self.mic_btn)
+
+            provider = self.provider_cb.currentText().strip().lower()
+            stt_mode = self.stt_cb.currentText().strip().lower()
+            is_running = self._engine is not None and self._engine.is_running
+
+            # Fastest path: send voice audio straight to Gemini with the screenshot (0 extra STT round-trip).
+            if provider == "gemini" and stt_mode in {"auto", "direct"} and not is_running and wav_bytes:
+                self._set_state("thinking")
+                self._append_log("[MIC] Sending audio straight to Gemini…")
+                self._start_task("", audio_bytes=wav_bytes, audio_mime="audio/wav")
+                return
+
             self._set_state("transcribing")
             self._append_log("[MIC] Transcribing audio…")
             threading.Thread(target=self._transcribe_worker, args=(wav_bytes,), daemon=True).start()
@@ -686,9 +716,21 @@ class WaterDiveWindow(QWidget):
             self._engine.steer(prompt)
             return
 
+        self._start_task(prompt)
+
+    def _start_task(
+        self,
+        prompt: str,
+        *,
+        audio_bytes: bytes | None = None,
+        audio_mime: str = "audio/wav",
+    ) -> None:
         cfg = self._build_runtime_config()
         self.overlay.set_monitor(cfg.monitor)
-        self._append_log(f"[TASK] {prompt}")
+        if prompt:
+            self._append_log(f"[TASK] {prompt}")
+        elif audio_bytes:
+            self._append_log("[TASK] (direct voice audio)")
         if not self.drawer.isVisible():
             self.status_dot.set_state("thinking")
 
@@ -721,7 +763,7 @@ class WaterDiveWindow(QWidget):
         def _runner() -> None:
             try:
                 assert self._engine is not None
-                self._engine.run(prompt)
+                self._engine.run(prompt, audio_bytes=audio_bytes, audio_mime=audio_mime)
             except Exception:
                 pass
             finally:
@@ -733,17 +775,17 @@ class WaterDiveWindow(QWidget):
     def _show_confirm_bar(self, summary: str, reason: str) -> None:
         self.confirm_label.setText(f"Confirm: {summary}  ({reason})")
         self.confirm_bar.show()
-        self.adjustSize()
+        self._resize_anchored()
 
     def _resolve_confirm(self, approved: bool) -> None:
         self._confirm_result = approved
         self.confirm_bar.hide()
-        self.adjustSize()
+        self._resize_anchored()
         self._confirm_event.set()
 
     def _on_run_finished(self) -> None:
         self.confirm_bar.hide()
-        self.adjustSize()
+        self._resize_anchored()
 
     def _on_stop(self) -> None:
         if self.recorder.is_recording:
@@ -768,7 +810,19 @@ class WaterDiveWindow(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            self._user_moved = True
+            # On Wayland, compositor-managed move lets frameless windows drag freely.
+            win_handle = self.windowHandle()
+            if win_handle is not None and os.environ.get("QT_QPA_PLATFORM") == "wayland":
+                try:
+                    if win_handle.startSystemMove():
+                        event.accept()
+                        return
+                except Exception:
+                    pass
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self.pill.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.drag_handle.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
@@ -778,6 +832,8 @@ class WaterDiveWindow(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         self._drag_offset = None
+        self.pill.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.drag_handle.setCursor(Qt.CursorShape.OpenHandCursor)
         event.accept()
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802

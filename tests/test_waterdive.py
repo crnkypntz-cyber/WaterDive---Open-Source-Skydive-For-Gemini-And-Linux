@@ -156,6 +156,15 @@ def test_gemini_provider_parsing_and_request_shape() -> None:
     prov.continue_task([(turn1.actions[0], ActionResult(ok=True, message="done"))], frame, user_steer="faster")
     assert fake_calls[1]["previous_interaction_id"] == "int-1"
 
+    # Direct audio bypasses separate STT round-trip.
+    from waterdive_core.config import GEMINI_MODELS
+
+    assert "gemini-2.5-flash" not in GEMINI_MODELS
+    assert "gemini-3.5-flash-lite" in GEMINI_MODELS
+    prov.start_task("", frame, audio_bytes=b"RIFFwave", audio_mime="audio/wav")
+    audio_blocks = [b for b in fake_calls[2]["input"] if b.get("type") == "audio"]
+    assert len(audio_blocks) == 1 and audio_blocks[0]["mime_type"] == "audio/wav"
+
 
 def test_claude_provider_toolset_and_batch_halt() -> None:
     frame = ScreenFrame(data=b"img", mime_type="image/jpeg", display_width=2560, display_height=1440, sent_width=1280, sent_height=720)

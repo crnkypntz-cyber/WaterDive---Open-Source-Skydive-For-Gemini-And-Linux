@@ -411,7 +411,7 @@ class SpeechTranscriber:
         from google.genai import types
 
         client = genai.Client()
-        model_name = os.environ.get("WATERDIVE_GEMINI_STT_MODEL", "gemini-helium")
+        model_name = os.environ.get("WATERDIVE_GEMINI_STT_MODEL", "gemini-3.5-flash-lite")
         resp = client.models.generate_content(
             model=model_name,
             contents=[

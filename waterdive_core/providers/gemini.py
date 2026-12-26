@@ -160,15 +160,43 @@ class GeminiProvider(AIProvider):
     def reset(self) -> None:
         self._last_interaction_id = None
 
-    def start_task(self, prompt: str, frame: ScreenFrame) -> ProviderTurn:
+    def start_task(
+        self,
+        prompt: str,
+        frame: ScreenFrame,
+        *,
+        audio_bytes: bytes | None = None,
+        audio_mime: str = "audio/wav",
+    ) -> ProviderTurn:
+        import base64
+
         self.reset()
         client = self._get_client()
+        prompt_text = f"{self.system_prompt}\n\n"
+        if audio_bytes:
+            prompt_text += (
+                "The user spoke their request in the attached audio clip. "
+                "Listen to it carefully and carry out their request on the desktop."
+            )
+            if prompt.strip():
+                prompt_text += f"\nOptional text note: {prompt.strip()}"
+        else:
+            prompt_text += f"User request: {prompt}"
+
+        input_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt_text}]
+        if audio_bytes:
+            input_parts.append(
+                {
+                    "type": "audio",
+                    "data": base64.b64encode(audio_bytes).decode("ascii"),
+                    "mime_type": audio_mime,
+                }
+            )
+        input_parts.append({"type": "image", "data": frame.base64_data, "mime_type": frame.mime_type})
+
         interaction = client.interactions.create(
             model=self.model,
-            input=[
-                {"type": "text", "text": f"{self.system_prompt}\n\nUser request: {prompt}"},
-                {"type": "image", "data": frame.base64_data, "mime_type": frame.mime_type},
-            ],
+            input=input_parts,
             tools=self._tools(),
         )
         return self._process_interaction(interaction, frame.display_width, frame.display_height)

@@ -133,10 +133,16 @@ class WaterDiveEngine:
         # Default safe fallback if no interactive handler is wired: deny mutating sensitive action.
         return False
 
-    def run(self, prompt: str) -> str:
+    def run(
+        self,
+        prompt: str,
+        *,
+        audio_bytes: bytes | None = None,
+        audio_mime: str = "audio/wav",
+    ) -> str:
         """Execute a full computer-use task and return the final assistant summary."""
         prompt = (prompt or "").strip()
-        if not prompt:
+        if not prompt and not audio_bytes:
             return ""
 
         self._stop_event.clear()
@@ -148,23 +154,28 @@ class WaterDiveEngine:
         self._emit_log(
             f"[START] provider={self.provider.name} model={self.provider.model} "
             f"backend={self.backend.name} mode={mode} speed={self.config.action_speed}"
+            + (" voice=direct-audio" if audio_bytes else "")
         )
         self.audit.log(
             "task_start",
             {
-                "prompt": prompt,
+                "prompt": prompt or "[direct voice audio]",
                 "provider": self.provider.name,
                 "model": self.provider.model,
                 "backend": self.backend.name,
                 "dry_run": self.config.dry_run,
                 "confirm": self.config.confirm,
+                "direct_audio": bool(audio_bytes),
             },
         )
 
         try:
             self._emit_state("thinking")
             frame = self.backend.capture()
-            turn = self.provider.start_task(prompt, frame)
+            if audio_bytes and self.provider.name == "gemini":
+                turn = self.provider.start_task(prompt, frame, audio_bytes=audio_bytes, audio_mime=audio_mime)
+            else:
+                turn = self.provider.start_task(prompt, frame)
 
             for step_num in range(1, self.config.max_steps + 1):
                 if self._stop_event.is_set():

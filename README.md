@@ -75,7 +75,7 @@ flowchart LR
 ## What WaterDive Can Do
 
 - **Cloud & Local AI Support in One App**
-  - **Google Gemini** (`google-genai>=2.7.0`, default `gemini-helium`, also `gemini-4-carbon`, `gemini-4-neon`, `gemini-2.5-flash`).
+  - **Google Gemini** (`google-genai>=2.7.0`, default `gemini-helium`, also `gemini-3.5-flash-lite`, `gemini-4-carbon`, `gemini-4-neon`).
   - **Anthropic Claude** (`anthropic>=2.0.0`, default `claude-sonnet-5-6`, also `claude-opus-5-6`, `claude-haiku-5-5`, all 17 `computer_toolset_20260801` tools including full-res `zoom`).
   - **Ollama** (zero extra Python dependencies — runs **Qwen**, **Gemma**, **gpt-oss**, Llama Vision, etc. completely locally over `http://127.0.0.1:11434`).
   - **Local OpenAI-Compatible Servers** (zero extra Python dependencies — connects to **LM Studio**, **llama.cpp `llama-server`**, **vLLM**, **Jan**, or **LocalAI**).
@@ -276,7 +276,7 @@ You only need **one** key if you use a cloud provider (or none at all with Ollam
 
 1. Get a key at https://aistudio.google.com/apikey
 2. Export or add to `.env`: `GEMINI_API_KEY="your-gemini-key"`
-3. Preset models: `gemini-helium` *(default)*, `gemini-4-carbon`, `gemini-4-neon`, `gemini-2.5-flash`.
+3. Preset models: `gemini-helium` *(default)*, `gemini-3.5-flash-lite` *(fastest)*, `gemini-4-carbon`, `gemini-4-neon`.
 
 ### Anthropic Claude
 
@@ -363,8 +363,9 @@ The default tap-to-speak hotkey is **`Right Alt`** (`right_alt` / Linux evdev `K
 
 | Option | Weight | Requirements | Notes |
 | --- | --- | --- | --- |
-| **`auto`** *(default)* | Light | Best available | Prefers `gemini` → `faster-whisper` → `speech_recognition` |
-| **`gemini`** | Zero local ML | `GEMINI_API_KEY` | Fast & accurate (works even when Claude or Ollama drives the desktop!) |
+| **`auto`** *(default)* | Light | Best available | Sends audio **straight to Gemini** when Gemini is active (0 extra round-trip!); otherwise uses fast `gemini-3.5-flash-lite` STT → `faster-whisper` → `speech_recognition` |
+| **`direct`** | Zero local ML | `provider=gemini` | Attaches raw mic WAV audio directly inside the Gemini Interactions call alongside the screenshot |
+| **`gemini`** | Zero local ML | `GEMINI_API_KEY` | Fast transcription using **`gemini-3.5-flash-lite`** (works even when Claude or Ollama drives the desktop!) |
 | **`faster-whisper`** | Medium (CPU) | `pip install faster-whisper` | 100% offline transcription (`WATERDIVE_WHISPER_MODEL=tiny.en`) |
 | **`speech_recognition`** | Light | `pip install SpeechRecognition` | Fallback wrapper |
 | **`off`** | None | — | Typing only |
@@ -385,14 +386,15 @@ The default tap-to-speak hotkey is **`Right Alt`** (`right_alt` / Linux evdev `K
 
 ## Using the Floating Pill GUI
 
+- **Pinned Above Taskbar:** Opens centered at the bottom of the screen right above your taskbar/panel (`availableGeometry()`), and expands **upward** so the pill never slips off-screen.
 - **Status Dot:** Blue = Idle · Red = Listening · Amber = Transcribing / Confirm · Purple = Thinking · Green = Acting · Cyan = Speaking · Gray = Stopped.
-- **Drag Anywhere** to reposition the pill across monitors.
+- **Movable (`⋮⋮` Grip or Pill):** Drag the pill anywhere on screen (uses native `startSystemMove()` on Wayland and direct move on X11).
 - **Prompt / Steer Box** to type tasks or redirect mid-task.
 - **`Mic` / `Rec` + Level Bar** (or tap **`Right Alt`**).
 - **`Safe` / `LIVE`** button to toggle real mouse & keyboard control.
 - **`Speak` / `Muted`** toggle for spoken AI output.
 - **`Go` / `Stop`** (`Esc×2` also triggers emergency stop).
-- **`▾` Drawer:** Provider (`gemini`, `claude`, `ollama`, `local`, `mock`), Model, **Local URL** (shown for `ollama` / `local`), Backend, Speed, Monitor, Max steps, TTS, STT, Tap key, Dry-run, Confirm actions, On-screen overlay, Clear marks, and live logs.
+- **`▴` Drawer:** Expands upward with Provider (`gemini`, `claude`, `ollama`, `local`, `mock`), Model, **Local URL** (shown for `ollama` / `local`), Backend, Speed, Monitor, Max steps, TTS, STT (`auto`, `direct`, `gemini`, `faster-whisper`, `speech_recognition`, `off`), Tap key, Dry-run, Confirm actions, On-screen overlay, Clear marks, and live logs.
 
 ---
 
@@ -471,8 +473,8 @@ python waterdive_x11.py "Open browser" --cli --live --confirm
 | `WATERDIVE_TTS_ENGINE` | `auto` | Default TTS engine |
 | `WATERDIVE_GEMINI_TTS_MODEL` | `gemini-3.8-flash-tts` | Gemini Cloud TTS model |
 | `WATERDIVE_GEMINI_VOICE` | `Kore` | Gemini Cloud TTS voice |
-| `WATERDIVE_STT_ENGINE` | `auto` | Default STT engine |
-| `WATERDIVE_GEMINI_STT_MODEL` | `gemini-helium` | Gemini STT model |
+| `WATERDIVE_STT_ENGINE` | `auto` | Default STT engine (`auto`, `direct`, `gemini`, `faster-whisper`, `speech_recognition`, `off`) |
+| `WATERDIVE_GEMINI_STT_MODEL` | `gemini-3.5-flash-lite` | Fast Gemini STT model |
 | `WATERDIVE_WHISPER_MODEL` | `tiny.en` | Local `faster-whisper` model size |
 | `WATERDIVE_PTT_KEY` | `right_alt` | Default tap-to-speak hotkey |
 | `WATERDIVE_PIPER_MODEL` | `""` | Path to local Piper `.onnx` voice file |

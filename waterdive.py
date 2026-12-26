@@ -52,7 +52,7 @@ def build_parser(*, default_backend: str = "auto", include_prompt: bool = True, 
     parser.add_argument("--confirm", action="store_true", help="Prompt before executing mutating or sensitive actions.")
     parser.add_argument("--tts", choices=["auto", "piper", "espeak-ng", "spd-say", "festival", "gemini", "off"], default="auto", help="Text-to-speech engine.")
     parser.add_argument("--no-tts", action="store_true", help="Disable spoken AI output.")
-    parser.add_argument("--stt", choices=["auto", "gemini", "faster-whisper", "speech_recognition", "off"], default="auto", help="Speech-to-text engine.")
+    parser.add_argument("--stt", choices=["auto", "direct", "gemini", "faster-whisper", "speech_recognition", "off"], default="auto", help="Speech-to-text engine (`direct` sends audio straight to Gemini with 0 extra round-trip).")
     parser.add_argument("--ptt-key", default=None, help="Tap-to-speak hotkey (default: right_alt; also left_alt, right_ctrl, f9, scroll_lock, pause, insert, off).")
     parser.add_argument("--piper-model", default="", help="Path to optional Piper .onnx voice model.")
     parser.add_argument("--voice", action="store_true", help="Record prompt from microphone instead of typing.")
@@ -127,6 +127,7 @@ def _cli_confirm(action: Action, reason: str) -> bool:
 
 
 def run_cli(config: Config, prompt: str | None, *, voice: bool = False, record_seconds: float = 5.0) -> int:
+    audio_bytes: bytes | None = None
     if voice or not prompt:
         if not voice:
             print("Provide a prompt string, pass --voice, or run `python waterdive_ui.py` for the GUI.", file=sys.stderr)
@@ -134,12 +135,20 @@ def run_cli(config: Config, prompt: str | None, *, voice: bool = False, record_s
         recorder = MicRecorder()
         print(f"Listening for {record_seconds:.1f}s… speak now.")
         wav_bytes = recorder.record_seconds(record_seconds)
-        transcriber = SpeechTranscriber(engine=config.stt_engine)
-        prompt = transcriber.transcribe(wav_bytes)
-        print(f"Heard: {prompt}")
-        if not prompt:
-            print("No speech recognized.", file=sys.stderr)
+        if not wav_bytes:
+            print("No audio recorded.", file=sys.stderr)
             return 1
+        if config.provider == "gemini" and config.stt_engine in {"auto", "direct"}:
+            print("Sending audio straight to Gemini…")
+            audio_bytes = wav_bytes
+            prompt = prompt or ""
+        else:
+            transcriber = SpeechTranscriber(engine=config.stt_engine)
+            prompt = transcriber.transcribe(wav_bytes)
+            print(f"Heard: {prompt}")
+            if not prompt:
+                print("No speech recognized.", file=sys.stderr)
+                return 1
 
     engine = WaterDiveEngine(
         config,
@@ -147,7 +156,7 @@ def run_cli(config: Config, prompt: str | None, *, voice: bool = False, record_s
         confirm_callback=_cli_confirm if (not config.dry_run and config.confirm) else None,
     )
     try:
-        engine.run(prompt)
+        engine.run(prompt or "", audio_bytes=audio_bytes)
     except KeyboardInterrupt:
         engine.stop()
         print("\nInterrupted.")
