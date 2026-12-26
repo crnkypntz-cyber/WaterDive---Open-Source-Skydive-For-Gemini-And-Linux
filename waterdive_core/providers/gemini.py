@@ -1,0 +1,230 @@
+"""Google Gemini Computer Use provider (`google-genai` Interactions API)."""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from ..actions import Action, denormalize_coord, parse_key_combo
+from ..backends.base import ActionResult, ScreenFrame
+from .base import AIProvider, ProviderTurn
+
+
+def _normalize_safety(raw: Any) -> tuple[str, str]:
+    """Extract (decision, reason) from Gemini's optional safety_decision field."""
+    if not raw:
+        return "allowed", ""
+    if isinstance(raw, dict):
+        decision = str(raw.get("decision") or raw.get("status") or "allowed").lower()
+        reason = str(raw.get("explanation") or raw.get("reason") or "")
+    else:
+        decision = str(getattr(raw, "decision", None) or getattr(raw, "status", None) or "allowed").lower()
+        reason = str(getattr(raw, "explanation", None) or getattr(raw, "reason", None) or "")
+    if "block" in decision:
+        return "blocked", reason
+    if "confirm" in decision or "require" in decision:
+        return "require_confirmation", reason
+    return "allowed", reason
+
+
+def _parse_gemini_call(step: Any, display_w: int, display_h: int) -> Action:
+    """Map a Gemini `computer_use` function_call step into a unified Action."""
+    fname = str(getattr(step, "name", "") or "")
+    call_id = str(getattr(step, "id", "") or "")
+    args = getattr(step, "arguments", None) or {}
+    if not isinstance(args, dict):
+        try:
+            args = dict(args)
+        except Exception:
+            args = {}
+
+    intent = str(args.get("intent") or "")
+    safety_decision, safety_reason = _normalize_safety(args.get("safety_decision"))
+
+    x = denormalize_coord(args["x"], display_w, 1000) if "x" in args and args["x"] is not None else None
+    y = denormalize_coord(args["y"], display_h, 1000) if "y" in args and args["y"] is not None else None
+
+    base_kwargs: dict[str, Any] = {
+        "x": x,
+        "y": y,
+        "intent": intent,
+        "safety_decision": safety_decision,
+        "safety_reason": safety_reason,
+        "source_provider": "gemini",
+        "source_tool_name": fname,
+        "call_id": call_id,
+    }
+
+    if fname in {"click", "double_click", "triple_click", "middle_click", "right_click", "mouse_down", "mouse_up", "move"}:
+        return Action(kind=fname, **base_kwargs)
+    if fname == "drag_and_drop":
+        sx = denormalize_coord(args.get("start_x", 0), display_w, 1000)
+        sy = denormalize_coord(args.get("start_y", 0), display_h, 1000)
+        ex = denormalize_coord(args.get("end_x", 0), display_w, 1000)
+        ey = denormalize_coord(args.get("end_y", 0), display_h, 1000)
+        base_kwargs["x"] = sx
+        base_kwargs["y"] = sy
+        return Action(kind="drag", end_x=ex, end_y=ey, **base_kwargs)
+    if fname == "type":
+        return Action(
+            kind="type",
+            text=str(args.get("text", "")),
+            press_enter=bool(args.get("press_enter", False)),
+            **base_kwargs,
+        )
+    if fname in {"press_key", "key_down", "key_up"}:
+        kind = "key" if fname == "press_key" else fname
+        return Action(kind=kind, keys=parse_key_combo(str(args.get("key", ""))), **base_kwargs)
+    if fname == "hotkey":
+        raw_keys = args.get("keys") or []
+        return Action(kind="hotkey", keys=parse_key_combo(raw_keys), **base_kwargs)
+    if fname == "scroll":
+        mag = int(args.get("magnitude_in_pixels", 300) or 300)
+        # Convert pixel magnitude into wheel notches (bounded 1..20)
+        notches = max(1, min(20, int(round(mag / 100))))
+        return Action(
+            kind="scroll",
+            direction=str(args.get("direction", "down")).lower(),
+            amount=notches,
+            **base_kwargs,
+        )
+    if fname == "wait":
+        return Action(kind="wait", seconds=float(args.get("seconds", 1.0)), **base_kwargs)
+    if fname == "take_screenshot":
+        return Action(kind="screenshot", **base_kwargs)
+    return Action(kind=fname or "unknown", **base_kwargs)
+
+
+def _extract_gemini_text(interaction: Any) -> str:
+    parts: list[str] = []
+    for step in getattr(interaction, "steps", None) or []:
+        if getattr(step, "type", None) == "model_output":
+            for block in getattr(step, "content", None) or []:
+                if getattr(block, "type", None) == "text" and getattr(block, "text", None):
+                    parts.append(str(block.text).strip())
+    if not parts and getattr(interaction, "output_text", None):
+        parts.append(str(interaction.output_text).strip())
+    return "\n".join(p for p in parts if p).strip()
+
+
+class GeminiProvider(AIProvider):
+    """Gemini desktop computer-use provider using the Interactions API (`google-genai>=2.7.0`)."""
+
+    name = "gemini"
+
+    def __init__(
+        self,
+        *,
+        model: str = "gemini-helium",
+        system_prompt: str,
+        max_tokens: int = 1024,
+        history_image_keep: int = 3,
+        enable_prompt_injection_detection: bool = True,
+    ) -> None:
+        super().__init__(
+            model=model,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            history_image_keep=history_image_keep,
+        )
+        self.enable_prompt_injection_detection = enable_prompt_injection_detection
+        self._client: Any = None
+        self._last_interaction_id: str | None = None
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        if not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY"):
+            raise RuntimeError(
+                "GEMINI_API_KEY is not set. Export GEMINI_API_KEY or add it to your .env file."
+            )
+        try:
+            from google import genai
+        except ImportError as exc:
+            raise RuntimeError(
+                "Gemini SDK not installed. Run: pip install 'google-genai>=2.7.0'"
+            ) from exc
+        self._client = genai.Client()
+        return self._client
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "computer_use",
+                "environment": "desktop",
+                "enable_prompt_injection_detection": self.enable_prompt_injection_detection,
+            }
+        ]
+
+    def reset(self) -> None:
+        self._last_interaction_id = None
+
+    def start_task(self, prompt: str, frame: ScreenFrame) -> ProviderTurn:
+        self.reset()
+        client = self._get_client()
+        interaction = client.interactions.create(
+            model=self.model,
+            input=[
+                {"type": "text", "text": f"{self.system_prompt}\n\nUser request: {prompt}"},
+                {"type": "image", "data": frame.base64_data, "mime_type": frame.mime_type},
+            ],
+            tools=self._tools(),
+        )
+        return self._process_interaction(interaction, frame.display_width, frame.display_height)
+
+    def continue_task(
+        self,
+        actions_and_results: list[tuple[Action, ActionResult]],
+        frame: ScreenFrame,
+        *,
+        user_steer: str | None = None,
+    ) -> ProviderTurn:
+        client = self._get_client()
+        payload: list[dict[str, Any]] = []
+        for idx, (action, result) in enumerate(actions_and_results):
+            status_obj: dict[str, Any] = {"ok": result.ok, "message": result.message}
+            if result.is_error:
+                status_obj["error"] = result.message
+            if result.cursor_pos is not None:
+                status_obj["cursor_pos"] = list(result.cursor_pos)
+
+            result_blocks: list[dict[str, Any]] = [
+                {"type": "text", "text": json.dumps(status_obj, ensure_ascii=False)}
+            ]
+            # Attach the fresh screenshot on the last result of the turn (saves tokens on multi-call turns).
+            if idx == len(actions_and_results) - 1:
+                result_blocks.append(
+                    {"type": "image", "data": frame.base64_data, "mime_type": frame.mime_type}
+                )
+            payload.append(
+                {
+                    "type": "function_result",
+                    "name": action.source_tool_name or action.kind,
+                    "call_id": action.call_id,
+                    "result": result_blocks,
+                }
+            )
+
+        if user_steer:
+            payload.append({"type": "text", "text": f"User update while running: {user_steer}"})
+
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "input": payload,
+            "tools": self._tools(),
+        }
+        if self._last_interaction_id:
+            kwargs["previous_interaction_id"] = self._last_interaction_id
+
+        interaction = client.interactions.create(**kwargs)
+        return self._process_interaction(interaction, frame.display_width, frame.display_height)
+
+    def _process_interaction(self, interaction: Any, display_w: int, display_h: int) -> ProviderTurn:
+        self._last_interaction_id = getattr(interaction, "id", None)
+        text = _extract_gemini_text(interaction)
+        actions: list[Action] = []
+        for step in getattr(interaction, "steps", None) or []:
+            if getattr(step, "type", None) == "function_call":
+                actions.append(_parse_gemini_call(step, display_w, display_h))
+        return ProviderTurn(text=text, actions=actions, done=(len(actions) == 0))

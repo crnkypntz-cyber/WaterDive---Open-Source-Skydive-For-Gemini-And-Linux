@@ -1,0 +1,783 @@
+"""Lightweight PySide6 Skydive-style floating pill GUI with expandable drawer, mic input, TTS, and overlay."""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from typing import Any
+
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .actions import Action
+from .audio import (
+    MicRecorder,
+    SpeechSynthesizer,
+    SpeechTranscriber,
+    detect_audio_input_available,
+    detect_available_stt,
+    detect_available_tts,
+)
+from .backends import create_backend, detect_session_type
+from .config import Config, default_model_for, models_for
+from .engine import WaterDiveEngine
+from .hotkeys import (
+    EVDEV_KEY_CODES,
+    GlobalHotkeyListener,
+    TapDetector,
+    matches_qt_ptt_key,
+    normalize_ptt_key,
+    ptt_key_label,
+)
+from .overlay import AnnotationOverlay
+from .providers import provider_status
+
+_STYLE = """
+QWidget#PillRoot {
+    background-color: rgba(17, 22, 33, 238);
+    border: 1px solid rgba(110, 155, 235, 95);
+    border-radius: 20px;
+}
+QWidget#DrawerFrame {
+    background-color: rgba(14, 18, 28, 244);
+    border: 1px solid rgba(90, 130, 200, 80);
+    border-radius: 14px;
+}
+QLabel {
+    color: #e6eefc;
+    font-size: 12px;
+}
+QLabel#MutedLabel {
+    color: #8ea0be;
+    font-size: 11px;
+}
+QLabel#BrandLabel {
+    color: #f4f8ff;
+    font-size: 13px;
+    font-weight: 700;
+}
+QLineEdit {
+    background-color: rgba(255, 255, 255, 16);
+    color: #f4f8ff;
+    border: 1px solid rgba(140, 175, 230, 65);
+    border-radius: 13px;
+    padding: 6px 12px;
+    font-size: 12px;
+}
+QLineEdit:focus {
+    border: 1px solid #38bdf8;
+    background-color: rgba(255, 255, 255, 24);
+}
+QPushButton {
+    background-color: rgba(255, 255, 255, 18);
+    color: #eaf2ff;
+    border: 1px solid rgba(160, 190, 235, 50);
+    border-radius: 12px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton:hover {
+    background-color: rgba(56, 189, 248, 48);
+    border-color: rgba(56, 189, 248, 160);
+}
+QPushButton#MicBtnActive {
+    background-color: rgba(239, 68, 68, 210);
+    border-color: #fca5a5;
+    color: #ffffff;
+}
+QPushButton#StopBtn {
+    background-color: rgba(220, 38, 38, 195);
+    border-color: rgba(252, 165, 165, 180);
+    color: #ffffff;
+}
+QPushButton#StopBtn:hover {
+    background-color: rgba(239, 68, 68, 240);
+}
+QPushButton#SendBtn {
+    background-color: rgba(37, 99, 235, 220);
+    border-color: rgba(147, 197, 253, 180);
+    color: #ffffff;
+}
+QPushButton#SendBtn:hover {
+    background-color: rgba(59, 130, 246, 250);
+}
+QPushButton#LiveBtn {
+    background-color: rgba(22, 163, 74, 210);
+    border-color: rgba(134, 239, 172, 190);
+    color: #ffffff;
+}
+QPushButton#LiveBtn:hover {
+    background-color: rgba(34, 197, 94, 235);
+}
+QComboBox, QSpinBox {
+    background-color: rgba(255, 255, 255, 16);
+    color: #edf4ff;
+    border: 1px solid rgba(140, 175, 230, 60);
+    border-radius: 8px;
+    padding: 3px 6px;
+    font-size: 11px;
+}
+QPlainTextEdit {
+    background-color: rgba(8, 11, 18, 200);
+    color: #d8e5fb;
+    border: 1px solid rgba(110, 145, 200, 50);
+    border-radius: 10px;
+    font-family: monospace;
+    font-size: 11px;
+    padding: 6px;
+}
+QCheckBox {
+    color: #dbe7fb;
+    font-size: 11px;
+}
+QProgressBar {
+    background-color: rgba(255, 255, 255, 18);
+    border: none;
+    border-radius: 3px;
+}
+QProgressBar::chunk {
+    background-color: #38bdf8;
+    border-radius: 3px;
+}
+QFrame#ConfirmBar {
+    background-color: rgba(120, 53, 15, 225);
+    border: 1px solid #fbbf24;
+    border-radius: 12px;
+}
+"""
+
+_STATE_COLORS = {
+    "idle": "#38bdf8",
+    "listening": "#ef4444",
+    "transcribing": "#f59e0b",
+    "thinking": "#a78bfa",
+    "acting": "#22c55e",
+    "speaking": "#06b6d4",
+    "confirm": "#fbbf24",
+    "stopped": "#94a3b8",
+}
+
+
+class StatusDot(QWidget):
+    """Tiny glowing status indicator dot inside the floating pill."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(12, 12)
+        self._color = QColor(_STATE_COLORS["idle"])
+
+    def set_state(self, state: str) -> None:
+        self._color = QColor(_STATE_COLORS.get(state, "#38bdf8"))
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setBrush(self._color)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(1, 1, 10, 10)
+        p.end()
+
+
+class _Bridge(QObject):
+    """Marshals background worker events cleanly onto the Qt main thread."""
+
+    log_sig = Signal(str)
+    text_sig = Signal(str)
+    state_sig = Signal(str)
+    level_sig = Signal(int)
+    transcript_sig = Signal(str)
+    annotate_point_sig = Signal(int, int, str)
+    annotate_region_sig = Signal(int, int, int, int, str)
+    confirm_sig = Signal(str, str)
+    ptt_tap_sig = Signal()
+    run_finished_sig = Signal()
+
+
+class WaterDiveWindow(QWidget):
+    """Draggable top-center floating pill with expandable Skydive control drawer."""
+
+    def __init__(self, config: Config) -> None:
+        super().__init__(None)
+        self.config = config
+        self._drag_offset: QPoint | None = None
+        self._last_esc_ts = 0.0
+        self._worker: threading.Thread | None = None
+        self._engine: WaterDiveEngine | None = None
+        self._confirm_event = threading.Event()
+        self._confirm_result = False
+        self._hotkey_listener: GlobalHotkeyListener | None = None
+        self._ptt_key = normalize_ptt_key(config.ptt_key)
+        self._qt_tap_detector = TapDetector(EVDEV_KEY_CODES.get(self._ptt_key, 100))
+
+        self._bridge = _Bridge()
+        self._bridge.log_sig.connect(self._append_log)
+        self._bridge.text_sig.connect(self._on_ai_text)
+        self._bridge.state_sig.connect(self._set_state)
+        self._bridge.level_sig.connect(self._on_level)
+        self._bridge.transcript_sig.connect(self._on_transcript)
+        self._bridge.annotate_point_sig.connect(self._on_annotate_point)
+        self._bridge.annotate_region_sig.connect(self._on_annotate_region)
+        self._bridge.confirm_sig.connect(self._show_confirm_bar)
+        self._bridge.ptt_tap_sig.connect(self._on_toggle_mic)
+        self._bridge.run_finished_sig.connect(self._on_run_finished)
+
+        self.tts = SpeechSynthesizer(
+            enabled=config.tts_enabled,
+            engine=config.tts_engine,
+            piper_model=config.piper_model,
+            on_speaking_change=lambda speaking: self._bridge.state_sig.emit("speaking" if speaking else "idle"),
+        )
+        self.recorder = MicRecorder(on_level=lambda lvl: self._bridge.level_sig.emit(int(lvl * 100)))
+        self.transcriber = SpeechTranscriber(engine=config.stt_engine)
+        self.overlay = AnnotationOverlay(monitor_index=config.monitor)
+
+        self.setWindowTitle("WaterDive")
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setStyleSheet(_STYLE)
+
+        self._build_ui()
+        self._start_hotkey_listener(self._ptt_key)
+        self._refresh_status_line()
+        self._position_top_center()
+
+        # In-window Right Alt tap-to-speak fallback (works even without evdev).
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+        # Double-Esc emergency stop (matches Skydive UX).
+        esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        esc.activated.connect(self._on_escape_pressed)
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        # ---- Floating Pill ----
+        self.pill = QWidget(self)
+        self.pill.setObjectName("PillRoot")
+        pill_row = QHBoxLayout(self.pill)
+        pill_row.setContentsMargins(12, 8, 10, 8)
+        pill_row.setSpacing(7)
+
+        self.status_dot = StatusDot(self.pill)
+        pill_row.addWidget(self.status_dot)
+
+        self.brand_label = QLabel("WaterDive", self.pill)
+        self.brand_label.setObjectName("BrandLabel")
+        pill_row.addWidget(self.brand_label)
+
+        self.input_edit = QLineEdit(self.pill)
+        self.input_edit.setPlaceholderText("Ask or steer… (tap Right Alt to speak)")
+        self.input_edit.setMinimumWidth(260)
+        self.input_edit.returnPressed.connect(self._on_submit)
+        pill_row.addWidget(self.input_edit, 1)
+
+        self.mic_bar = QProgressBar(self.pill)
+        self.mic_bar.setRange(0, 100)
+        self.mic_bar.setValue(0)
+        self.mic_bar.setTextVisible(False)
+        self.mic_bar.setFixedSize(38, 6)
+        pill_row.addWidget(self.mic_bar)
+
+        self.mic_btn = QPushButton("Mic", self.pill)
+        self.mic_btn.setToolTip(f"Tap to speak (default hotkey: {ptt_key_label(self._ptt_key)})")
+        self.mic_btn.clicked.connect(self._on_toggle_mic)
+        pill_row.addWidget(self.mic_btn)
+
+        self.live_btn = QPushButton("Safe" if self.config.dry_run else "LIVE", self.pill)
+        self.live_btn.setObjectName("" if self.config.dry_run else "LiveBtn")
+        self.live_btn.setToolTip("Toggle real OS mouse & keyboard control (Safe = dry-run, LIVE = active control)")
+        self.live_btn.clicked.connect(self._on_toggle_live)
+        pill_row.addWidget(self.live_btn)
+
+        self.tts_btn = QPushButton("Speak" if self.config.tts_enabled else "Muted", self.pill)
+        self.tts_btn.setToolTip("Toggle spoken AI output (TTS)")
+        self.tts_btn.clicked.connect(self._on_toggle_tts)
+        pill_row.addWidget(self.tts_btn)
+
+        self.send_btn = QPushButton("Go", self.pill)
+        self.send_btn.setObjectName("SendBtn")
+        self.send_btn.clicked.connect(self._on_submit)
+        pill_row.addWidget(self.send_btn)
+
+        self.stop_btn = QPushButton("Stop", self.pill)
+        self.stop_btn.setObjectName("StopBtn")
+        self.stop_btn.setToolTip("Stop immediately (or press Esc twice)")
+        self.stop_btn.clicked.connect(self._on_stop)
+        pill_row.addWidget(self.stop_btn)
+
+        self.drawer_btn = QPushButton("▾", self.pill)
+        self.drawer_btn.setFixedWidth(28)
+        self.drawer_btn.setToolTip("Expand settings & log drawer")
+        self.drawer_btn.clicked.connect(self._on_toggle_drawer)
+        pill_row.addWidget(self.drawer_btn)
+
+        self.quit_btn = QPushButton("✕", self.pill)
+        self.quit_btn.setFixedWidth(28)
+        self.quit_btn.setToolTip("Quit WaterDive")
+        self.quit_btn.clicked.connect(self.close)
+        pill_row.addWidget(self.quit_btn)
+
+        outer.addWidget(self.pill)
+
+        # ---- Confirmation Banner (hidden unless needed) ----
+        self.confirm_bar = QFrame(self)
+        self.confirm_bar.setObjectName("ConfirmBar")
+        c_row = QHBoxLayout(self.confirm_bar)
+        c_row.setContentsMargins(12, 8, 12, 8)
+        self.confirm_label = QLabel("", self.confirm_bar)
+        self.confirm_label.setWordWrap(True)
+        c_row.addWidget(self.confirm_label, 1)
+        approve_btn = QPushButton("Allow", self.confirm_bar)
+        approve_btn.setObjectName("SendBtn")
+        approve_btn.clicked.connect(lambda: self._resolve_confirm(True))
+        deny_btn = QPushButton("Deny", self.confirm_bar)
+        deny_btn.setObjectName("StopBtn")
+        deny_btn.clicked.connect(lambda: self._resolve_confirm(False))
+        c_row.addWidget(approve_btn)
+        c_row.addWidget(deny_btn)
+        self.confirm_bar.hide()
+        outer.addWidget(self.confirm_bar)
+
+        # ---- Expandable Control Drawer ----
+        self.drawer = QWidget(self)
+        self.drawer.setObjectName("DrawerFrame")
+        d_lay = QVBoxLayout(self.drawer)
+        d_lay.setContentsMargins(12, 10, 12, 10)
+        d_lay.setSpacing(8)
+
+        row1 = QHBoxLayout()
+        row1.addWidget(QLabel("Provider:"))
+        self.provider_cb = QComboBox()
+        self.provider_cb.addItems(["gemini", "claude", "mock"])
+        self.provider_cb.setCurrentText(self.config.provider)
+        self.provider_cb.currentTextChanged.connect(self._on_provider_changed)
+        row1.addWidget(self.provider_cb)
+
+        row1.addWidget(QLabel("Model:"))
+        self.model_cb = QComboBox()
+        self.model_cb.setEditable(True)
+        self._populate_models(self.config.provider, self.config.model)
+        row1.addWidget(self.model_cb, 1)
+
+        row1.addWidget(QLabel("Backend:"))
+        self.backend_cb = QComboBox()
+        self.backend_cb.addItems(["auto", "wayland", "x11", "mock"])
+        self.backend_cb.setCurrentText(self.config.display_backend)
+        row1.addWidget(self.backend_cb)
+        d_lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("Speed:"))
+        self.speed_cb = QComboBox()
+        self.speed_cb.addItems(["deliberate", "balanced", "fast"])
+        self.speed_cb.setCurrentText(self.config.action_speed)
+        row2.addWidget(self.speed_cb)
+
+        row2.addWidget(QLabel("Monitor:"))
+        self.monitor_sb = QSpinBox()
+        self.monitor_sb.setRange(1, 8)
+        self.monitor_sb.setValue(self.config.monitor)
+        row2.addWidget(self.monitor_sb)
+
+        row2.addWidget(QLabel("Max steps:"))
+        self.steps_sb = QSpinBox()
+        self.steps_sb.setRange(1, 100)
+        self.steps_sb.setValue(self.config.max_steps)
+        row2.addWidget(self.steps_sb)
+
+        row2.addWidget(QLabel("TTS:"))
+        self.tts_cb = QComboBox()
+        self.tts_cb.addItems(["auto", "piper", "espeak-ng", "spd-say", "festival", "gemini", "off"])
+        self.tts_cb.setCurrentText(self.config.tts_engine)
+        self.tts_cb.currentTextChanged.connect(self._on_tts_engine_changed)
+        row2.addWidget(self.tts_cb)
+
+        row2.addWidget(QLabel("STT:"))
+        self.stt_cb = QComboBox()
+        self.stt_cb.addItems(["auto", "gemini", "faster-whisper", "speech_recognition", "off"])
+        self.stt_cb.setCurrentText(self.config.stt_engine)
+        self.stt_cb.currentTextChanged.connect(self._on_stt_engine_changed)
+        row2.addWidget(self.stt_cb)
+
+        row2.addWidget(QLabel("Tap key:"))
+        self.ptt_cb = QComboBox()
+        self.ptt_cb.addItems(["right_alt", "left_alt", "right_ctrl", "f8", "f9", "f10", "f12", "scroll_lock", "pause", "insert", "off"])
+        self.ptt_cb.setCurrentText(self._ptt_key)
+        self.ptt_cb.currentTextChanged.connect(self._on_ptt_key_changed)
+        row2.addWidget(self.ptt_cb)
+        d_lay.addLayout(row2)
+
+        row3 = QHBoxLayout()
+        self.dry_run_cb = QCheckBox("Dry-run (safe, no OS input)")
+        self.dry_run_cb.setChecked(self.config.dry_run)
+        self.dry_run_cb.toggled.connect(self._sync_live_button)
+        row3.addWidget(self.dry_run_cb)
+
+        self.confirm_cb = QCheckBox("Confirm actions")
+        self.confirm_cb.setChecked(self.config.confirm)
+        row3.addWidget(self.confirm_cb)
+
+        self.overlay_cb = QCheckBox("On-screen overlay")
+        self.overlay_cb.setChecked(self.config.overlay_enabled)
+        row3.addWidget(self.overlay_cb)
+
+        clear_marks_btn = QPushButton("Clear marks")
+        clear_marks_btn.clicked.connect(self.overlay.clear_marks)
+        row3.addWidget(clear_marks_btn)
+        row3.addStretch(1)
+        d_lay.addLayout(row3)
+
+        self.log_view = QPlainTextEdit(self.drawer)
+        self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(180)
+        d_lay.addWidget(self.log_view)
+
+        self.status_line = QLabel("", self.drawer)
+        self.status_line.setObjectName("MutedLabel")
+        self.status_line.setWordWrap(True)
+        d_lay.addWidget(self.status_line)
+
+        self.drawer.hide()
+        outer.addWidget(self.drawer)
+
+    def _populate_models(self, provider: str, selected: str = "") -> None:
+        self.model_cb.clear()
+        choices = list(models_for(provider))
+        self.model_cb.addItems(choices)
+        self.model_cb.setCurrentText(selected or default_model_for(provider))
+
+    def _on_provider_changed(self, provider: str) -> None:
+        self._populate_models(provider)
+        self._refresh_status_line()
+
+    def _on_tts_engine_changed(self, engine: str) -> None:
+        self.tts.engine = engine
+        self._refresh_status_line()
+
+    def _on_stt_engine_changed(self, engine: str) -> None:
+        self.transcriber.engine = engine
+        self._refresh_status_line()
+
+    def _start_hotkey_listener(self, key_name: str) -> None:
+        if self._hotkey_listener is not None:
+            self._hotkey_listener.stop()
+        self._ptt_key = normalize_ptt_key(key_name)
+        self._qt_tap_detector = TapDetector(EVDEV_KEY_CODES.get(self._ptt_key, 100))
+        self._hotkey_listener = GlobalHotkeyListener(
+            on_tap=self._bridge.ptt_tap_sig.emit,
+            key_name=self._ptt_key,
+        )
+        self._hotkey_listener.start()
+        if hasattr(self, "mic_btn"):
+            self.mic_btn.setToolTip(f"Tap to speak (hotkey: {ptt_key_label(self._ptt_key)})")
+        if hasattr(self, "input_edit"):
+            label = ptt_key_label(self._ptt_key)
+            hint = f"tap {label} to speak" if self._ptt_key != "off" else "click Mic to speak"
+            self.input_edit.setPlaceholderText(f"Ask or steer… ({hint})")
+
+    def _on_ptt_key_changed(self, key_name: str) -> None:
+        self._start_hotkey_listener(key_name)
+        self._refresh_status_line()
+
+    def _on_toggle_live(self) -> None:
+        # Clicking Safe switches to LIVE (enables real mouse & keyboard control); clicking LIVE returns to Safe.
+        self.dry_run_cb.setChecked(not self.dry_run_cb.isChecked())
+
+    def _sync_live_button(self, dry_run: bool) -> None:
+        self.live_btn.setText("Safe" if dry_run else "LIVE")
+        self.live_btn.setObjectName("" if dry_run else "LiveBtn")
+        self.live_btn.style().unpolish(self.live_btn)
+        self.live_btn.style().polish(self.live_btn)
+        self._append_log("[MODE] Dry-run (safe, no mouse/keyboard input)." if dry_run else "[MODE] LIVE — AI can control mouse & keyboard.")
+
+    def _refresh_status_line(self) -> None:
+        session = detect_session_type()
+        pstat = provider_status()
+        g_ok = "key" if pstat["gemini"]["api_key"] else "no-key"
+        c_ok = "key" if pstat["claude"]["api_key"] else "no-key"
+        mic_ok = "ready" if detect_audio_input_available() else "missing"
+        tts_eng = self.tts.active_engine
+        stt_eng = self.transcriber.active_engine if self.stt_cb.currentText() == "auto" else self.stt_cb.currentText()
+        hk_msg = self._hotkey_listener.status_message if self._hotkey_listener else "off"
+        self.status_line.setText(
+            f"Session: {session} | Gemini: {g_ok} | Claude: {c_ok} | Mic: {mic_ok} | STT: {stt_eng} | TTS: {tts_eng} | Tap-to-speak: {hk_msg} | Stop: Esc×2"
+        )
+
+    def _position_top_center(self) -> None:
+        self.adjustSize()
+        screen = QApplication.primaryScreen()
+        if not screen:
+            return
+        geo = screen.availableGeometry()
+        x = geo.x() + (geo.width() - self.width()) // 2
+        y = geo.y() + 18
+        self.move(x, y)
+
+    def _append_log(self, msg: str) -> None:
+        self.log_view.appendPlainText(msg)
+
+    def _on_ai_text(self, text: str) -> None:
+        self.status_line.setText(text[:160])
+
+    def _set_state(self, state: str) -> None:
+        self.status_dot.set_state(state)
+
+    def _on_level(self, val: int) -> None:
+        self.mic_bar.setValue(max(0, min(100, val)))
+
+    def _on_annotate_point(self, x: int, y: int, label: str) -> None:
+        if self.overlay_cb.isChecked():
+            self.overlay.show_point(x, y, label=label)
+
+    def _on_annotate_region(self, x0: int, y0: int, x1: int, y1: int, label: str) -> None:
+        if self.overlay_cb.isChecked():
+            self.overlay.show_region((x0, y0, x1, y1), label=label)
+
+    def _on_toggle_drawer(self) -> None:
+        show = not self.drawer.isVisible()
+        self.drawer.setVisible(show)
+        self.drawer_btn.setText("▴" if show else "▾")
+        self.adjustSize()
+
+    def _on_toggle_tts(self) -> None:
+        self.tts.enabled = not self.tts.enabled
+        self.tts_btn.setText("Speak" if self.tts.enabled else "Muted")
+        if not self.tts.enabled:
+            self.tts.stop()
+
+    def _on_toggle_mic(self) -> None:
+        if not self.recorder.is_recording:
+            self.tts.stop()
+            try:
+                self.recorder.start()
+            except Exception as exc:
+                self._append_log(f"[MIC ERR] {exc}")
+                self.drawer.show()
+                self.drawer_btn.setText("▴")
+                self.adjustSize()
+                return
+            self.mic_btn.setObjectName("MicBtnActive")
+            self.mic_btn.setText("Rec")
+            self.mic_btn.style().unpolish(self.mic_btn)
+            self.mic_btn.style().polish(self.mic_btn)
+            self._set_state("listening")
+            self._append_log("[MIC] Listening… click Rec again to send.")
+        else:
+            wav_bytes = self.recorder.stop()
+            self.mic_btn.setObjectName("")
+            self.mic_btn.setText("Mic")
+            self.mic_btn.style().unpolish(self.mic_btn)
+            self.mic_btn.style().polish(self.mic_btn)
+            self._set_state("transcribing")
+            self._append_log("[MIC] Transcribing audio…")
+            threading.Thread(target=self._transcribe_worker, args=(wav_bytes,), daemon=True).start()
+
+    def _transcribe_worker(self, wav_bytes: bytes) -> None:
+        try:
+            text = self.transcriber.transcribe(wav_bytes)
+            self._bridge.transcript_sig.emit(text)
+        except Exception as exc:
+            self._bridge.log_sig.emit(f"[STT ERR] {exc}")
+            self._bridge.state_sig.emit("idle")
+
+    def _on_transcript(self, text: str) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            self._append_log("[STT] No speech detected.")
+            self._set_state("idle")
+            return
+        self._append_log(f"[YOU] {clean}")
+        self.input_edit.setText(clean)
+        self._on_submit()
+
+    def _build_runtime_config(self) -> Config:
+        return Config(
+            provider=self.provider_cb.currentText().strip().lower(),
+            model=self.model_cb.currentText().strip(),
+            display_backend=self.backend_cb.currentText().strip().lower(),
+            monitor=self.monitor_sb.value(),
+            max_steps=self.steps_sb.value(),
+            max_image_width=self.config.max_image_width,
+            max_image_height=self.config.max_image_height,
+            image_path=self.config.image_path,
+            dry_run=self.dry_run_cb.isChecked(),
+            confirm=self.confirm_cb.isChecked(),
+            action_speed=self.speed_cb.currentText().strip().lower(),
+            audit_log=self.config.audit_log,
+            tts_enabled=self.tts.enabled,
+            tts_engine=self.tts_cb.currentText().strip().lower(),
+            piper_model=self.config.piper_model,
+            stt_engine=self.stt_cb.currentText().strip().lower(),
+            ptt_key=self._ptt_key,
+            overlay_enabled=self.overlay_cb.isChecked(),
+            narrate_actions=self.config.narrate_actions,
+            system_prompt=self.config.system_prompt,
+        )
+
+    def _on_submit(self) -> None:
+        prompt = self.input_edit.text().strip()
+        if not prompt:
+            return
+        self.input_edit.clear()
+
+        # If a task is already running, steer it in real time (Skydive behavior!).
+        if self._engine is not None and self._engine.is_running:
+            self._engine.steer(prompt)
+            return
+
+        cfg = self._build_runtime_config()
+        self.overlay.set_monitor(cfg.monitor)
+        self._append_log(f"[TASK] {prompt}")
+        if not self.drawer.isVisible():
+            self.status_dot.set_state("thinking")
+
+        def _confirm_bridge(action: Action, reason: str) -> bool:
+            self._confirm_event.clear()
+            self._confirm_result = False
+            self._bridge.confirm_sig.emit(action.summary(), reason)
+            self._confirm_event.wait(timeout=120)
+            return self._confirm_result
+
+        def _annotate_bridge(action: Action) -> None:
+            label = action.intent or action.summary()
+            if action.region is not None:
+                x0, y0, x1, y1 = action.region
+                self._bridge.annotate_region_sig.emit(x0, y0, x1, y1, label)
+            elif action.x is not None and action.y is not None:
+                self._bridge.annotate_point_sig.emit(action.x, action.y, label)
+
+        self._engine = WaterDiveEngine(
+            cfg,
+            backend=create_backend(cfg),
+            tts=self.tts,
+            on_log=self._bridge.log_sig.emit,
+            on_text=self._bridge.text_sig.emit,
+            on_annotate=_annotate_bridge,
+            on_state=self._bridge.state_sig.emit,
+            confirm_callback=_confirm_bridge,
+        )
+
+        def _runner() -> None:
+            try:
+                assert self._engine is not None
+                self._engine.run(prompt)
+            except Exception:
+                pass
+            finally:
+                self._bridge.run_finished_sig.emit()
+
+        self._worker = threading.Thread(target=_runner, name="waterdive-agent", daemon=True)
+        self._worker.start()
+
+    def _show_confirm_bar(self, summary: str, reason: str) -> None:
+        self.confirm_label.setText(f"Confirm: {summary}  ({reason})")
+        self.confirm_bar.show()
+        self.adjustSize()
+
+    def _resolve_confirm(self, approved: bool) -> None:
+        self._confirm_result = approved
+        self.confirm_bar.hide()
+        self.adjustSize()
+        self._confirm_event.set()
+
+    def _on_run_finished(self) -> None:
+        self.confirm_bar.hide()
+        self.adjustSize()
+
+    def _on_stop(self) -> None:
+        if self.recorder.is_recording:
+            self.recorder.stop()
+            self.mic_btn.setObjectName("")
+            self.mic_btn.setText("Mic")
+            self.mic_btn.style().unpolish(self.mic_btn)
+            self.mic_btn.style().polish(self.mic_btn)
+        if self._engine is not None:
+            self._engine.stop()
+        self._resolve_confirm(False)
+        self.tts.stop()
+        self.overlay.clear_marks()
+        self._set_state("stopped")
+
+    def _on_escape_pressed(self) -> None:
+        now = time.monotonic()
+        if now - self._last_esc_ts <= 1.0:
+            self._append_log("[EMERGENCY STOP] Esc×2 detected.")
+            self._on_stop()
+        self._last_esc_ts = now
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_offset = None
+        event.accept()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        # Avoid double-triggering when the global evdev listener is already watching Right Alt.
+        if self._hotkey_listener is not None and self._hotkey_listener.active:
+            return super().eventFilter(obj, event)
+        if self._ptt_key == "off":
+            return super().eventFilter(obj, event)
+        etype = event.type()
+        if etype in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and not event.isAutoRepeat():
+            target_code = EVDEV_KEY_CODES.get(self._ptt_key, 100)
+            is_target = matches_qt_ptt_key(event, self._ptt_key)
+            val = 1 if etype == QEvent.Type.KeyPress else 0
+            code = target_code if is_target else -1
+            if self._qt_tap_detector.handle_key(code, val):
+                self._on_toggle_mic()
+                return True
+        return super().eventFilter(obj, event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._hotkey_listener is not None:
+            self._hotkey_listener.stop()
+        self._on_stop()
+        self.overlay.close()
+        self.tts.close()
+        super().closeEvent(event)
+
+
+def launch_gui(config: Config, *, qt_platform: str | None = None) -> int:
+    """Launch the WaterDive floating pill GUI."""
+    if qt_platform and "QT_QPA_PLATFORM" not in os.environ:
+        os.environ["QT_QPA_PLATFORM"] = qt_platform
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(True)
+    win = WaterDiveWindow(config)
+    win.show()
+    return app.exec()

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""WaterDive CLI — lightweight Linux Skydive alternative for Gemini & Claude."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Sequence
+
+from waterdive_core import Config, __version__, load_env_file
+from waterdive_core.actions import Action
+from waterdive_core.audio import (
+    MicRecorder,
+    SpeechTranscriber,
+    detect_audio_input_available,
+    detect_available_stt,
+    detect_available_tts,
+)
+from waterdive_core.backends import create_backend, detect_session_type
+from waterdive_core.engine import WaterDiveEngine
+from waterdive_core.hotkeys import detect_global_hotkey_support, normalize_ptt_key, ptt_key_label
+from waterdive_core.providers import provider_status
+
+
+def build_parser(*, default_backend: str = "auto", include_prompt: bool = True, description: str | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=description
+        or "WaterDive: lightweight open-source Skydive alternative for Linux (Gemini & Claude)."
+    )
+    if include_prompt:
+        parser.add_argument("prompt", nargs="?", help="Task instruction for the AI agent.")
+    parser.add_argument("--provider", choices=["gemini", "claude", "mock"], default=None, help="AI provider (default: gemini).")
+    parser.add_argument("--model", default="", help="Override model ID (e.g. gemini-helium, claude-sonnet-5-6).")
+    parser.add_argument(
+        "--backend",
+        choices=["auto", "wayland", "x11", "mock"],
+        default=default_backend,
+        help=f"Display/input backend (default: {default_backend}).",
+    )
+    parser.add_argument("--monitor", type=int, default=1, help="Monitor index (1-based).")
+    parser.add_argument("--max-steps", type=int, default=20, help="Maximum agent loop turns.")
+    parser.add_argument("--image", default=None, help="Static PNG/JPG fallback frame (safe dry-run testing).")
+    parser.add_argument("--speed", choices=["deliberate", "balanced", "fast"], default="balanced", help="Action pacing.")
+    parser.add_argument("--live", action="store_true", help="Enable live OS mouse/keyboard input (default is dry-run).")
+    parser.add_argument("--confirm", action="store_true", help="Prompt before executing mutating or sensitive actions.")
+    parser.add_argument("--tts", choices=["auto", "piper", "espeak-ng", "spd-say", "festival", "gemini", "off"], default="auto", help="Text-to-speech engine.")
+    parser.add_argument("--no-tts", action="store_true", help="Disable spoken AI output.")
+    parser.add_argument("--stt", choices=["auto", "gemini", "faster-whisper", "speech_recognition", "off"], default="auto", help="Speech-to-text engine.")
+    parser.add_argument("--ptt-key", default=None, help="Tap-to-speak hotkey (default: right_alt; also left_alt, right_ctrl, f9, scroll_lock, pause, insert, off).")
+    parser.add_argument("--piper-model", default="", help="Path to optional Piper .onnx voice model.")
+    parser.add_argument("--voice", action="store_true", help="Record prompt from microphone instead of typing.")
+    parser.add_argument("--record-seconds", type=float, default=5.0, help="Seconds to record when using --voice.")
+    parser.add_argument("--no-overlay", action="store_true", help="Disable on-screen guidance overlay.")
+    parser.add_argument("--audit-log", default="waterdive_audit.jsonl", help="Path to JSONL audit log.")
+    parser.add_argument("--check", action="store_true", help="Print detected backend, provider, mic, STT, TTS, and hotkey status.")
+    parser.add_argument("--version", action="version", version=f"waterdive {__version__}")
+    return parser
+
+
+def args_to_config(args: argparse.Namespace) -> Config:
+    load_env_file()
+    kwargs = {
+        "display_backend": args.backend,
+        "monitor": args.monitor,
+        "max_steps": args.max_steps,
+        "image_path": args.image,
+        "action_speed": args.speed,
+        "dry_run": not args.live,
+        "confirm": bool(args.confirm) or not args.live,
+        "audit_log": args.audit_log,
+        "tts_enabled": (not args.no_tts) and (args.tts != "off"),
+        "tts_engine": "off" if args.no_tts else args.tts,
+        "stt_engine": args.stt,
+        "overlay_enabled": not args.no_overlay,
+    }
+    if args.provider:
+        kwargs["provider"] = args.provider
+    if args.model:
+        kwargs["model"] = args.model
+    if args.piper_model:
+        kwargs["piper_model"] = args.piper_model
+    if args.ptt_key is not None:
+        kwargs["ptt_key"] = normalize_ptt_key(args.ptt_key)
+    return Config(**kwargs)
+
+
+def print_doctor(config: Config) -> None:
+    session = detect_session_type()
+    backend = create_backend(config)
+    pstat = provider_status()
+    caps = backend.capabilities()
+    print(f"WaterDive v{__version__}")
+    print(f"  Session detected : {session}")
+    print(f"  Active backend   : {caps}")
+    print(f"  Mode             : {'DRY-RUN (no OS input)' if config.dry_run else ('LIVE + CONFIRM' if config.confirm else 'LIVE (auto mouse/keyboard)')}")
+    print(f"  Gemini           : sdk={'yes' if pstat['gemini']['sdk'] else 'no'}, key={'yes' if pstat['gemini']['api_key'] else 'no'}")
+    print(f"  Claude           : sdk={'yes' if pstat['claude']['sdk'] else 'no'}, key={'yes' if pstat['claude']['api_key'] else 'no'}")
+    print(f"  Mic input        : {'ready' if detect_audio_input_available() else 'missing (pip install sounddevice numpy)'}")
+    print(f"  Tap-to-speak key : {ptt_key_label(config.ptt_key)} ({detect_global_hotkey_support()})")
+    print(f"  STT engine       : {detect_available_stt()}")
+    print(f"  TTS engine       : {detect_available_tts()}")
+
+
+def _cli_confirm(action: Action, reason: str) -> bool:
+    try:
+        ans = input(f"[CONFIRM] {action.summary()} ({reason}) — allow? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return ans in {"y", "yes"}
+
+
+def run_cli(config: Config, prompt: str | None, *, voice: bool = False, record_seconds: float = 5.0) -> int:
+    if voice or not prompt:
+        if not voice:
+            print("Provide a prompt string, pass --voice, or run `python waterdive_ui.py` for the GUI.", file=sys.stderr)
+            return 2
+        recorder = MicRecorder()
+        print(f"Listening for {record_seconds:.1f}s… speak now.")
+        wav_bytes = recorder.record_seconds(record_seconds)
+        transcriber = SpeechTranscriber(engine=config.stt_engine)
+        prompt = transcriber.transcribe(wav_bytes)
+        print(f"Heard: {prompt}")
+        if not prompt:
+            print("No speech recognized.", file=sys.stderr)
+            return 1
+
+    engine = WaterDiveEngine(
+        config,
+        on_log=print,
+        confirm_callback=_cli_confirm if (not config.dry_run and config.confirm) else None,
+    )
+    try:
+        engine.run(prompt)
+    except KeyboardInterrupt:
+        engine.stop()
+        print("\nInterrupted.")
+        return 130
+    finally:
+        engine.close()
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser(default_backend="auto", include_prompt=True)
+    args = parser.parse_args(argv)
+    config = args_to_config(args)
+
+    if args.check:
+        print_doctor(config)
+        return 0
+    return run_cli(config, args.prompt, voice=args.voice, record_seconds=args.record_seconds)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

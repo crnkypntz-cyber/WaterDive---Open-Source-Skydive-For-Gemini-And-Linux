@@ -1,0 +1,339 @@
+"""Fast offline unit tests for WaterDive core, providers, backends, audio, and CLI."""
+
+from __future__ import annotations
+
+import json
+import sys
+import wave
+import io
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import waterdive
+from waterdive_core.actions import (
+    Action,
+    AuditLogger,
+    classify_action_safety,
+    denormalize_coord,
+    parse_key_combo,
+    scale_coord,
+)
+from waterdive_core.audio import _pcm_int16_to_wav_bytes, SpeechSynthesizer
+from waterdive_core.backends import MockBackend, WaylandBackend, X11Backend, detect_session_type
+from waterdive_core.backends.base import ActionResult, ScreenFrame
+from waterdive_core.config import Config, default_model_for, load_env_file
+from waterdive_core.engine import WaterDiveEngine
+from waterdive_core.providers import ClaudeProvider, GeminiProvider, MockProvider
+from waterdive_core.providers.claude import _HALT_TEXT, _parse_claude_call
+from waterdive_core.providers.gemini import _extract_gemini_text, _parse_gemini_call
+
+
+def test_env_loader_and_config(tmp_path: Path, monkeypatch) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text('# comment\nWATERDIVE_TEST_KEY="hello_world"\nWATERDIVE_TEST_TWO=abc\n', encoding="utf-8")
+    monkeypatch.delenv("WATERDIVE_TEST_KEY", raising=False)
+    monkeypatch.setenv("WATERDIVE_TEST_TWO", "preset")
+    load_env_file(env_file)
+    assert waterdive.args_to_config(waterdive.build_parser().parse_args(["--provider", "claude"])).model == default_model_for("claude")
+    import os
+
+    assert os.environ["WATERDIVE_TEST_KEY"] == "hello_world"
+    assert os.environ["WATERDIVE_TEST_TWO"] == "preset"
+
+
+def test_coordinate_helpers_and_key_combos() -> None:
+    assert denormalize_coord(0, 1920) == 0
+    assert denormalize_coord(500, 1920) == 960
+    assert denormalize_coord(999, 1920) == 1918
+    assert denormalize_coord(1200, 1920) == 1919
+
+    assert scale_coord(640, 1280, 2560) == 1280
+    assert scale_coord(400, 800, 1600) == 800
+
+    assert parse_key_combo("Control-Shift+Return") == ["ctrl", "shift", "enter"]
+    assert parse_key_combo(["Cmd", "C"]) == ["super", "C"]
+
+
+def test_safety_classification_and_audit_log(tmp_path: Path) -> None:
+    a_safe = Action(kind="click", x=10, y=20)
+    assert classify_action_safety(a_safe)[0] == "allowed"
+    assert classify_action_safety(a_safe, always_confirm_mutating=True)[0] == "require_confirmation"
+
+    a_rm = Action(kind="type", text="rm -rf /tmp/foo")
+    assert classify_action_safety(a_rm)[0] == "require_confirmation"
+
+    a_blocked = Action(kind="click", safety_decision="blocked", safety_reason="policy")
+    assert classify_action_safety(a_blocked) == ("blocked", "policy")
+
+    log_path = tmp_path / "audit.jsonl"
+    logger = AuditLogger(log_path)
+    logger.log("test_event", {"step": 1}, action=a_safe)
+    lines = log_path.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 1
+    rec = json.loads(lines[0])
+    assert rec["event"] == "test_event"
+    assert rec["action"]["kind"] == "click"
+
+
+def test_mock_backend_capture_and_zoom() -> None:
+    backend = MockBackend(max_width=640, max_height=480)
+    frame = backend.capture()
+    assert frame.display_width == 640
+    assert frame.sent_width == 640
+    assert frame.mime_type == "image/jpeg"
+    assert len(frame.data) > 100
+
+    zres = backend.execute(Action(kind="zoom", region=(100, 100, 300, 260)), dry_run=True)
+    assert zres.ok and zres.frame is not None
+    assert zres.frame.display_width == 640  # keeps original display coords
+
+    cres = backend.execute(Action(kind="click", x=50, y=60), dry_run=True)
+    assert cres.ok and "DRY-RUN" in cres.message
+
+
+def test_gemini_provider_parsing_and_request_shape() -> None:
+    step_click = SimpleNamespace(
+        type="function_call",
+        id="fc-1",
+        name="click",
+        arguments={"x": 500, "y": 250, "intent": "Click login"},
+    )
+    a = _parse_gemini_call(step_click, 1920, 1080)
+    assert a.kind == "click" and a.x == 960 and a.y == 270 and a.intent == "Click login"
+
+    step_drag = SimpleNamespace(
+        type="function_call",
+        id="fc-2",
+        name="drag_and_drop",
+        arguments={"start_x": 100, "start_y": 100, "end_x": 900, "end_y": 500},
+    )
+    d = _parse_gemini_call(step_drag, 1000, 1000)
+    assert d.kind == "drag" and (d.x, d.y, d.end_x, d.end_y) == (100, 100, 900, 500)
+
+    step_hk = SimpleNamespace(
+        type="function_call",
+        id="fc-3",
+        name="hotkey",
+        arguments={"keys": ["Control", "s"], "safety_decision": {"decision": "require_confirmation", "reason": "save"}},
+    )
+    hk = _parse_gemini_call(step_hk, 1000, 1000)
+    assert hk.keys == ["ctrl", "s"]
+    assert hk.safety_decision == "require_confirmation"
+
+    interaction = SimpleNamespace(
+        id="int-1",
+        steps=[
+            SimpleNamespace(
+                type="model_output",
+                content=[SimpleNamespace(type="text", text="Opening menu.")],
+            ),
+            step_click,
+        ],
+    )
+    assert _extract_gemini_text(interaction) == "Opening menu."
+
+    # Verify provider wires previous_interaction_id without touching network.
+    fake_calls = []
+
+    class FakeClient:
+        class interactions:
+            @staticmethod
+            def create(**kwargs):
+                fake_calls.append(kwargs)
+                return interaction
+
+    prov = GeminiProvider(model="gemini-helium", system_prompt="sys")
+    prov._client = FakeClient()
+    frame = ScreenFrame(data=b"img", mime_type="image/jpeg", display_width=1920, display_height=1080, sent_width=1280, sent_height=720)
+    turn1 = prov.start_task("hi", frame)
+    assert len(turn1.actions) == 1
+    assert fake_calls[0]["tools"][0]["environment"] == "desktop"
+    prov.continue_task([(turn1.actions[0], ActionResult(ok=True, message="done"))], frame, user_steer="faster")
+    assert fake_calls[1]["previous_interaction_id"] == "int-1"
+
+
+def test_claude_provider_toolset_and_batch_halt() -> None:
+    frame = ScreenFrame(data=b"img", mime_type="image/jpeg", display_width=2560, display_height=1440, sent_width=1280, sent_height=720)
+
+    blk = SimpleNamespace(type="tool_use", id="tu_1", toolset_name="computer", name="left_click", input={"coordinate": [640, 360], "text": "shift"})
+    a = _parse_claude_call(blk, frame)
+    assert a.kind == "click" and (a.x, a.y) == (1280, 720) and a.modifiers == "shift"
+
+    zblk = SimpleNamespace(type="tool_use", id="tu_2", toolset_name="computer", name="zoom", input={"region": [100, 100, 200, 200]})
+    za = _parse_claude_call(zblk, frame)
+    assert za.kind == "zoom" and za.region == (200, 200, 400, 400)
+
+    captured_kwargs = []
+
+    class FakeClaude:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                captured_kwargs.append(kwargs)
+                return SimpleNamespace(content=[SimpleNamespace(type="text", text="Done")], stop_reason="end_turn")
+
+    prov = ClaudeProvider(model="claude-sonnet-5-6", system_prompt="sys", history_image_keep=1)
+    prov._client = FakeClaude()
+    prov.start_task("click", frame)
+
+    # Confirm API 2026-10-21 compatibility: no temperature/top_p/top_k, no beta header.
+    assert "temperature" not in captured_kwargs[0]
+    assert "top_p" not in captured_kwargs[0]
+    assert "top_k" not in captured_kwargs[0]
+    assert captured_kwargs[0]["tools"] == [{"type": "computer_toolset_20260801"}]
+
+    # First action fails -> second must get halt text with matching toolset_name.
+    prov.continue_task(
+        [
+            (a, ActionResult(ok=False, message="boom", is_error=True)),
+            (za, ActionResult(ok=True, message="never run")),
+        ],
+        frame,
+    )
+    user_msg = prov._messages[-2]["content"]
+    assert user_msg[0]["toolset_name"] == "computer" and user_msg[0]["is_error"] is True
+    assert user_msg[1]["toolset_name"] == "computer" and user_msg[1]["content"] == _HALT_TEXT
+    assert prov._messages[-1]["role"] == "assistant"
+
+
+def test_engine_end_to_end_and_confirmation_gate(tmp_path: Path) -> None:
+    cfg = Config(
+        provider="mock",
+        display_backend="mock",
+        tts_enabled=False,
+        dry_run=True,
+        audit_log=str(tmp_path / "e2e.jsonl"),
+        max_steps=5,
+        action_speed="fast",
+    )
+    logs: list[str] = []
+    annotations: list[Action] = []
+    engine = WaterDiveEngine(
+        cfg,
+        backend=MockBackend(),
+        provider=MockProvider(),
+        on_log=logs.append,
+        on_annotate=annotations.append,
+    )
+    try:
+        out = engine.run("Click submit")
+    finally:
+        engine.close()
+
+    assert "Mock demo completed" in out
+    assert len(annotations) == 1
+    assert any("[DONE]" in line for line in logs)
+    assert (tmp_path / "e2e.jsonl").is_file()
+
+
+def test_session_detection_and_wav_encoding(monkeypatch) -> None:
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    assert detect_session_type() == "wayland"
+    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+    assert detect_session_type() == "x11"
+
+    wav = _pcm_int16_to_wav_bytes(b"\x00\x00" * 1600, sample_rate=16000)
+    with wave.open(io.BytesIO(wav), "rb") as wf:
+        assert wf.getframerate() == 16000
+        assert wf.getnchannels() == 1
+        assert wf.getnframes() == 1600
+
+    tts = SpeechSynthesizer(enabled=False, engine="off")
+    tts.speak("should not block")
+    tts.close()
+
+
+def test_x11_and_wayland_live_dispatch_with_mocked_subprocess() -> None:
+    x11 = X11Backend()
+    x11._xdotool = "/usr/bin/xdotool"
+    with patch("subprocess.run") as mock_run:
+        res = x11.execute(Action(kind="click", x=100, y=200, modifiers="shift"), dry_run=False)
+        assert res.ok
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert any("keydown" in c and "Shift_L" in c for c in cmds)
+        assert any("keyup" in c and "Shift_L" in c for c in cmds)
+
+    with patch("subprocess.run") as mock_run:
+        res = x11.execute(Action(kind="drag", x=10, y=20, end_x=110, end_y=220), dry_run=False)
+        assert res.ok
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert any("mousedown" in c for c in cmds) and any("mouseup" in c for c in cmds)
+        assert any("60" in c and "120" in c for c in cmds)  # midpoint step
+
+    with patch("subprocess.run") as mock_run:
+        res = x11.execute(Action(kind="hotkey", keys=["ctrl", "+"]), dry_run=False)
+        assert res.ok
+        assert "Control_L+plus" in mock_run.call_args_list[0].args[0]
+
+    wl = WaylandBackend()
+    wl._ydotool = "/usr/bin/ydotool"
+    wl._wtype = "/usr/bin/wtype"
+    with patch("subprocess.run") as mock_run:
+        res = wl.execute(Action(kind="type", text="hello", press_enter=True), dry_run=False)
+        assert res.ok
+        assert any("wtype" in str(c.args[0][0]) for c in mock_run.call_args_list)
+
+    with patch("subprocess.run") as mock_run:
+        res = wl.execute(Action(kind="hotkey", keys=["ctrl", "C"]), dry_run=False)
+        assert res.ok
+        cmd = mock_run.call_args_list[0].args[0]
+        assert cmd == ["/usr/bin/wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"]
+
+    with patch("subprocess.run") as mock_run:
+        res = wl.execute(Action(kind="click", x=50, y=60, modifiers="shift"), dry_run=False)
+        assert res.ok
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert any("42:1" in c for c in cmds) and any("42:0" in c for c in cmds)
+
+    with patch("subprocess.run") as mock_run:
+        res = wl.execute(Action(kind="drag", x=0, y=0, end_x=100, end_y=200), dry_run=False)
+        assert res.ok
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert any("0x40" in c for c in cmds) and any("0x80" in c for c in cmds)
+        assert any("50" in c and "100" in c for c in cmds)  # midpoint step
+
+
+def test_right_alt_tap_to_speak_detector_and_defaults() -> None:
+    from waterdive_core.hotkeys import EVDEV_KEY_CODES, TapDetector, normalize_ptt_key, ptt_key_label
+
+    assert Config().ptt_key == "right_alt"
+    assert normalize_ptt_key("AltGr") == "right_alt"
+    assert normalize_ptt_key("Right Alt") == "right_alt"
+    assert normalize_ptt_key("alt_r") == "right_alt"
+    assert ptt_key_label("right_alt") == "Right Alt"
+
+    det = TapDetector(EVDEV_KEY_CODES["right_alt"], max_tap_seconds=0.65)
+    # Clean solo tap triggers once on release
+    assert det.handle_key(100, 1, now=1.0) is False
+    assert det.handle_key(100, 0, now=1.18) is True
+    # Holding Right Alt with another key (chord) must NOT trigger
+    assert det.handle_key(100, 1, now=2.0) is False
+    assert det.handle_key(15, 1, now=2.1) is False  # Tab
+    assert det.handle_key(15, 0, now=2.15) is False
+    assert det.handle_key(100, 0, now=2.2) is False
+    # Holding longer than max_tap_seconds must NOT trigger
+    assert det.handle_key(100, 1, now=3.0) is False
+    assert det.handle_key(100, 0, now=4.0) is False
+
+
+def test_cli_check_and_mock_run(capsys) -> None:
+    rc = waterdive.main(["--check", "--backend", "mock"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "WaterDive" in out
+    assert "Gemini" in out and "Claude" in out
+    assert "Right Alt" in out
+
+    rc_custom = waterdive.main(["--check", "--backend", "mock", "--ptt-key", "f9"])
+    assert rc_custom == 0
+    assert "F9" in capsys.readouterr().out
+
+    rc2 = waterdive.main(["hello world", "--provider", "mock", "--backend", "mock", "--no-tts", "--speed", "fast"])
+    assert rc2 == 0
+    out2 = capsys.readouterr().out
+    assert "Mock demo completed" in out2

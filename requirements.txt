@@ -1,0 +1,17 @@
+# Lightweight core dependencies for WaterDive (Gemini + Claude + GUI + Audio + Screen)
+google-genai>=2.7.0
+anthropic>=2.0.0
+PySide6>=6.7.0
+mss>=9.0.1
+pillow>=10.0.0
+sounddevice>=0.4.6
+numpy>=1.26.0
+
+# Optional global Right Alt tap-to-speak hotkey (works on both Wayland & X11):
+evdev>=1.7.0; sys_platform == "linux"
+# Optional local offline STT (uncomment if you want Whisper without using Gemini STT):
+# faster-whisper>=1.1.0
+# Optional fallback STT:
+# SpeechRecognition>=3.10.0
+# Optional local neural TTS (or install piper binary from system/releases):
+# piper-tts>=1.2.0

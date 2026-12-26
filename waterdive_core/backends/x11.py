@@ -1,0 +1,237 @@
+"""X11 display and input backend using mss (capture) and xdotool (mouse/keyboard)."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from ..actions import Action
+from .base import ActionResult, DisplayBackend
+
+_X11_KEY_MAP = {
+    "ctrl": "Control_L",
+    "alt": "Alt_L",
+    "shift": "Shift_L",
+    "super": "Super_L",
+    "enter": "Return",
+    "escape": "Escape",
+    "tab": "Tab",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "space": "space",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "home": "Home",
+    "end": "End",
+    "page_up": "Page_Up",
+    "page_down": "Page_Down",
+    "insert": "Insert",
+    "+": "plus",
+    "-": "minus",
+    "=": "equal",
+    ",": "comma",
+    ".": "period",
+    "/": "slash",
+    "\\": "backslash",
+    ";": "semicolon",
+    "'": "apostrophe",
+    "`": "grave",
+    "[": "bracketleft",
+    "]": "bracketright",
+}
+
+
+def _to_xdotool_key(token: str) -> str:
+    low = token.lower()
+    if low in _X11_KEY_MAP:
+        return _X11_KEY_MAP[low]
+    if low.startswith("f") and low[1:].isdigit():
+        return low.upper()
+    if len(token) == 1 and token.isalpha():
+        return token.lower()
+    return token
+
+
+class X11Backend(DisplayBackend):
+    """Lightweight X11 backend: mss (or scrot/import fallback) + xdotool."""
+
+    name = "x11"
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._xdotool = shutil.which("xdotool")
+        self._scrot = shutil.which("scrot")
+        self._import = shutil.which("import")
+
+    def capabilities(self) -> dict[str, Any]:
+        has_mss = False
+        try:
+            import mss  # noqa: F401
+
+            has_mss = True
+        except Exception:
+            pass
+        return {
+            "backend": self.name,
+            "display": os.environ.get("DISPLAY", ""),
+            "capture": "mss" if has_mss else ("scrot" if self._scrot else ("import" if self._import else "missing")),
+            "input": "xdotool" if self._xdotool else "missing",
+        }
+
+    def capture_image(self) -> Image.Image:
+        # Fast path: mss
+        try:
+            import mss
+
+            with mss.mss() as sct:
+                idx = self.monitor if self.monitor < len(sct.monitors) else 1
+                shot = sct.grab(sct.monitors[idx])
+                return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        except Exception:
+            pass
+
+        # Fallback: scrot or ImageMagick import
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            tmp = tf.name
+        try:
+            if self._scrot:
+                subprocess.run([self._scrot, "-o", tmp], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return Image.open(tmp).convert("RGB")
+            if self._import:
+                subprocess.run([self._import, "-window", "root", tmp], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return Image.open(tmp).convert("RGB")
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+        raise RuntimeError(
+            "X11 screen capture failed. Install `mss` (pip install mss) or `scrot` / `imagemagick`."
+        )
+
+    def cursor_position(self) -> tuple[int, int]:
+        if not self._xdotool:
+            return self._last_cursor
+        try:
+            out = subprocess.check_output([self._xdotool, "getmouselocation", "--shell"], text=True, timeout=3)
+            vals: dict[str, int] = {}
+            for line in out.splitlines():
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                    if v.strip().isdigit():
+                        vals[k.strip()] = int(v.strip())
+            if "X" in vals and "Y" in vals:
+                self._last_cursor = (vals["X"], vals["Y"])
+        except Exception:
+            pass
+        return self._last_cursor
+
+    def _run_xdo(self, *args: str) -> None:
+        if not self._xdotool:
+            raise RuntimeError(
+                "X11 live input requires `xdotool`. Install with: "
+                "sudo pacman -S xdotool (Arch/CachyOS) or sudo apt install xdotool (Ubuntu/Mint)."
+            )
+        subprocess.run([self._xdotool, *args], check=True, timeout=15)
+
+    def _with_modifiers(self, mods: str | None, fn) -> None:
+        mod_keys = [_to_xdotool_key(m.strip()) for m in (mods or "").split("+") if m.strip()]
+        for k in mod_keys:
+            self._run_xdo("keydown", k)
+        try:
+            fn()
+        finally:
+            for k in reversed(mod_keys):
+                self._run_xdo("keyup", k)
+
+    def _execute_live(self, action: Action) -> ActionResult:
+        try:
+            kind = action.kind
+            if kind == "move":
+                self._run_xdo("mousemove", "--sync", str(action.x or 0), str(action.y or 0))
+            elif kind in {"click", "right_click", "middle_click", "double_click", "triple_click"}:
+                if action.x is not None and action.y is not None:
+                    self._run_xdo("mousemove", "--sync", str(action.x), str(action.y))
+                button = {"right_click": "3", "middle_click": "2"}.get(kind, "1")
+                repeat = {"double_click": "2", "triple_click": "3"}.get(kind, "1")
+                self._with_modifiers(
+                    action.modifiers,
+                    lambda: self._run_xdo("click", "--repeat", repeat, "--delay", "60", button),
+                )
+            elif kind == "mouse_down":
+                if action.x is not None and action.y is not None:
+                    self._run_xdo("mousemove", "--sync", str(action.x), str(action.y))
+                self._run_xdo("mousedown", "1")
+            elif kind == "mouse_up":
+                if action.x is not None and action.y is not None:
+                    self._run_xdo("mousemove", "--sync", str(action.x), str(action.y))
+                self._run_xdo("mouseup", "1")
+            elif kind == "drag":
+                sx, sy = action.x or 0, action.y or 0
+                ex = action.end_x if action.end_x is not None else sx
+                ey = action.end_y if action.end_y is not None else sy
+                def _do_drag() -> None:
+                    self._run_xdo("mousemove", "--sync", str(sx), str(sy))
+                    time.sleep(0.03)
+                    self._run_xdo("mousedown", "1")
+                    time.sleep(0.06)
+                    # Intermediate step improves drag-and-drop reliability in GTK/Qt/browsers.
+                    mx, my = (sx + ex) // 2, (sy + ey) // 2
+                    self._run_xdo("mousemove", "--sync", str(mx), str(my))
+                    time.sleep(0.04)
+                    self._run_xdo("mousemove", "--sync", str(ex), str(ey))
+                    time.sleep(0.04)
+                    self._run_xdo("mouseup", "1")
+                self._with_modifiers(action.modifiers, _do_drag)
+                self._last_cursor = (ex, ey)
+            elif kind == "scroll":
+                if action.x is not None and action.y is not None:
+                    self._run_xdo("mousemove", "--sync", str(action.x), str(action.y))
+                btn = {"up": "4", "down": "5", "left": "6", "right": "7"}.get((action.direction or "down").lower(), "5")
+                clicks = max(1, min(50, int(action.amount or 3)))
+                self._run_xdo("click", "--repeat", str(clicks), "--delay", "25", btn)
+            elif kind == "type":
+                if action.x is not None and action.y is not None:
+                    self._run_xdo("mousemove", "--sync", str(action.x), str(action.y))
+                    self._run_xdo("click", "1")
+                    time.sleep(0.03)
+                if action.text:
+                    self._run_xdo("type", "--clearmodifiers", "--delay", "12", "--", action.text)
+                if action.press_enter:
+                    self._run_xdo("key", "Return")
+            elif kind in {"key", "hotkey"}:
+                tokens = action.keys or ([action.text] if action.text else [])
+                # Keep raw uppercase only when no modifier keys are held.
+                has_mod = any(t.lower() in {"ctrl", "alt", "shift", "super"} for t in tokens)
+                mapped = [_to_xdotool_key(t) if (has_mod or len(t) != 1 or not t.isalpha()) else t for t in tokens if t]
+                combo = "+".join(mapped)
+                if combo:
+                    self._run_xdo("key", "--repeat", str(max(1, min(100, action.repeat))), "--delay", "30", combo)
+            elif kind == "key_down":
+                for t in action.keys:
+                    self._run_xdo("keydown", _to_xdotool_key(t))
+            elif kind == "key_up":
+                for t in action.keys:
+                    self._run_xdo("keyup", _to_xdotool_key(t))
+            elif kind == "hold_key":
+                tokens = action.keys or ([action.text] if action.text else [])
+                xkeys = [_to_xdotool_key(t) for t in tokens if t]
+                for k in xkeys:
+                    self._run_xdo("keydown", k)
+                try:
+                    time.sleep(max(0.05, min(30.0, float(action.seconds))))
+                finally:
+                    for k in reversed(xkeys):
+                        self._run_xdo("keyup", k)
+            else:
+                return ActionResult(ok=False, message=f"Unsupported X11 action: {kind}", is_error=True)
+            return ActionResult(ok=True, message=f"[X11] {action.summary()}")
+        except Exception as exc:
+            return ActionResult(ok=False, message=f"X11 error: {exc}", is_error=True)

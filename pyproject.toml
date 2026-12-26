@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "waterdive"
+version = "0.2.0"
+description = "Lightweight, open-source Linux alternative to ChatGPT Skydive for Gemini and Claude with Wayland/X11 support, voice input, spoken AI output, and on-screen guidance."
+readme = "readme.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "Jimothy Towers" }]
+keywords = ["ai", "computer-use", "gemini", "claude", "linux", "wayland", "x11", "skydive", "voice"]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Desktop Environment",
+]
+
+# Keep base install lightweight; core utilities work with Pillow alone.
+dependencies = [
+  "pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+gemini = ["google-genai>=2.7.0"]
+claude = ["anthropic>=2.0.0"]
+gui = ["PySide6>=6.7.0"]
+screen = ["mss>=9.0.1"]
+audio = ["sounddevice>=0.4.6", "numpy>=1.26.0"]
+hotkey = ["evdev>=1.7.0; sys_platform == 'linux'"]
+whisper = ["faster-whisper>=1.1.0"]
+all = [
+  "google-genai>=2.7.0",
+  "anthropic>=2.0.0",
+  "PySide6>=6.7.0",
+  "mss>=9.0.1",
+  "sounddevice>=0.4.6",
+  "numpy>=1.26.0",
+  "evdev>=1.7.0; sys_platform == 'linux'",
+]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+waterdive = "waterdive:main"
+waterdive-ui = "waterdive_ui:main"
+waterdive-x11 = "waterdive_x11:main"
+waterdive-wayland = "waterdive_wayland:main"
+
+[tool.setuptools]
+py-modules = ["waterdive", "waterdive_ui", "waterdive_x11", "waterdive_wayland"]
+packages = ["waterdive_core", "waterdive_core.backends", "waterdive_core.providers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
