@@ -128,20 +128,38 @@ Switch between `Safe` and `LIVE` anytime by clicking the **`Safe` / `LIVE`** but
 git clone https://github.com/crnkypntz-cyber/WaterDive---Open-Source-Skydive-For-Gemini-And-Linux.git
 cd WaterDive---Open-Source-Skydive-For-Gemini-And-Linux
 
+python3 -m venv .venv
+source .venv/bin/activate          # bash / zsh
+# source .venv/bin/activate.fish   # fish (e.g. CachyOS default)
+pip install --upgrade pip
+pip install -r requirements.txt
+
+# Or install packages directly without requirements.txt:
+pip install google-genai anthropic pyside6 mss pillow sounddevice numpy evdev
 ```
 
 ### 2. Choose Cloud API key(s), Local AI, or both
-for non Gemini AI keys
+
+Copy the example config and open it in your preferred terminal editor (**nano**, **vim**, etc.):
+
 ```bash
-cp .env.example .env 
+cp .env.example .env
+
+# Edit with nano:
+nano .env
+
+# Or edit with vim:
+vim .env
 ```
-next
-```bash
- cd ~/WaterDive---Open-Source-Skydive-For-Gemini-And-Linux
+
+Or export your Gemini key directly in **fish**:
+
+```fish
 source .venv/bin/activate.fish
-set -x GEMINI_API_KEY "your-old-key-here"
+set -x GEMINI_API_KEY "your-key-here"
 python waterdive_ui.py
 ```
+
 - **Cloud:** Set `GEMINI_API_KEY` and/or `ANTHROPIC_API_KEY` in `.env`.
 - **Local / Ollama:** No API key required! Just start Ollama or your local server (see next section).
 

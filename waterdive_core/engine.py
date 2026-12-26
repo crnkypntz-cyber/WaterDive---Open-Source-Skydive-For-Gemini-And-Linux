@@ -173,7 +173,9 @@ class WaterDiveEngine:
 
         try:
             self._emit_state("thinking")
-            frame = self.backend.capture()
+            # Gemini Computer Use strictly requires image/png in function_result responses.
+            prefer_jpeg = self.provider.name != "gemini"
+            frame = self.backend.capture(prefer_jpeg=prefer_jpeg)
             if audio_bytes and self.provider.name == "gemini":
                 turn = self.provider.start_task(prompt, frame, audio_bytes=audio_bytes, audio_mime=audio_mime)
             else:
@@ -273,7 +275,7 @@ class WaterDiveEngine:
                     break
 
                 self._emit_state("thinking")
-                frame = self.backend.capture()
+                frame = self.backend.capture(prefer_jpeg=prefer_jpeg)
                 steer = self._drain_steer()
                 turn = self.provider.continue_task(batch_results, frame, user_steer=steer)
 

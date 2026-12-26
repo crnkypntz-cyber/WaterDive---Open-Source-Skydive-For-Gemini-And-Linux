@@ -434,6 +434,38 @@ def test_game_mode_presets_and_resolution_parsing() -> None:
     assert frame.sent_width <= 320 and frame.sent_height <= 180
 
 
+def test_engine_uses_png_for_gemini_computer_use(tmp_path: Path) -> None:
+    seen_mimes: list[str] = []
+
+    class FakeGeminiProvider(MockProvider):
+        name = "gemini"
+
+        def start_task(self, prompt: str, frame: ScreenFrame, **kwargs):
+            seen_mimes.append(frame.mime_type)
+            return super().start_task(prompt, frame)
+
+        def continue_task(self, actions_and_results, frame: ScreenFrame, *, user_steer=None):
+            seen_mimes.append(frame.mime_type)
+            return super().continue_task(actions_and_results, frame, user_steer=user_steer)
+
+    cfg = Config(
+        provider="gemini",
+        display_backend="mock",
+        tts_enabled=False,
+        dry_run=True,
+        game_mode="game",
+        audit_log=str(tmp_path / "gemini_png.jsonl"),
+        action_speed="fast",
+    )
+    engine = WaterDiveEngine(cfg, backend=MockBackend(max_width=480, max_height=270, fast_resize=True), provider=FakeGeminiProvider())
+    try:
+        engine.run("Click submit")
+    finally:
+        engine.close()
+
+    assert seen_mimes and all(m == "image/png" for m in seen_mimes)
+
+
 def test_cli_check_and_mock_run(capsys) -> None:
     rc = waterdive.main(["--check", "--backend", "mock"])
     assert rc == 0

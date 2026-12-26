@@ -83,10 +83,10 @@ def encode_pil_frame(
 
     buf = io.BytesIO()
     if prefer_jpeg:
-        resized.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+        resized.save(buf, format="JPEG", quality=jpeg_quality, optimize=not fast_resize)
         mime = "image/jpeg"
     else:
-        resized.save(buf, format="PNG", optimize=True)
+        resized.save(buf, format="PNG", compress_level=1 if fast_resize else 6, optimize=False)
         mime = "image/png"
 
     return ScreenFrame(

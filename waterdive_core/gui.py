@@ -922,13 +922,25 @@ def _app_icon_path() -> Path | None:
     return None
 
 
+def _has_desktop_entry(app_id: str) -> bool:
+    """Return True only if <app_id>.desktop exists in XDG application directories."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
+    for base in [data_home, *(Path(d) for d in data_dirs if d)]:
+        if (base / "applications" / f"{app_id}.desktop").is_file():
+            return True
+    return False
+
+
 def launch_gui(config: Config, *, qt_platform: str | None = None) -> int:
     """Launch the WaterDive floating pill GUI."""
     if qt_platform and "QT_QPA_PLATFORM" not in os.environ:
         os.environ["QT_QPA_PLATFORM"] = qt_platform
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("WaterDive")
-    app.setDesktopFileName("waterdive")
+    # Avoid Qt host portal QDBusError when running directly from the repo with no .desktop entry.
+    if _has_desktop_entry("waterdive"):
+        app.setDesktopFileName("waterdive")
     icon_path = _app_icon_path()
     if icon_path is not None:
         app.setWindowIcon(QIcon(str(icon_path)))
