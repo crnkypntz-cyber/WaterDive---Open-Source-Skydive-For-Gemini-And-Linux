@@ -6,10 +6,11 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -251,6 +252,9 @@ class WaterDiveWindow(QWidget):
         self.overlay = AnnotationOverlay(monitor_index=config.monitor)
 
         self.setWindowTitle("WaterDive")
+        icon_path = _app_icon_path()
+        if icon_path is not None:
+            self.setWindowIcon(QIcon(str(icon_path)))
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -287,6 +291,16 @@ class WaterDiveWindow(QWidget):
 
         self.status_dot = StatusDot(self.pill)
         pill_row.addWidget(self.status_dot)
+
+        icon_path = _app_icon_path()
+        if icon_path is not None:
+            self.logo_label = QLabel(self.pill)
+            pm = QPixmap(str(icon_path)).scaled(
+                22, 22, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation
+            )
+            self.logo_label.setPixmap(pm)
+            self.logo_label.setFixedSize(22, 22)
+            pill_row.addWidget(self.logo_label)
 
         self.brand_label = QLabel("WaterDive", self.pill)
         self.brand_label.setObjectName("BrandLabel")
@@ -792,11 +806,26 @@ class WaterDiveWindow(QWidget):
         super().closeEvent(event)
 
 
+def _app_icon_path() -> Path | None:
+    """Locate the WaterDive app logo asset (prefers crisp upscaled PNG, falls back to JPG)."""
+    assets_dir = Path(__file__).resolve().parents[1] / "assets"
+    for name in ("waterdive-logo.png", "waterdive-logo.jpg"):
+        candidate = assets_dir / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def launch_gui(config: Config, *, qt_platform: str | None = None) -> int:
     """Launch the WaterDive floating pill GUI."""
     if qt_platform and "QT_QPA_PLATFORM" not in os.environ:
         os.environ["QT_QPA_PLATFORM"] = qt_platform
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("WaterDive")
+    app.setDesktopFileName("waterdive")
+    icon_path = _app_icon_path()
+    if icon_path is not None:
+        app.setWindowIcon(QIcon(str(icon_path)))
     app.setQuitOnLastWindowClosed(True)
     win = WaterDiveWindow(config)
     win.show()

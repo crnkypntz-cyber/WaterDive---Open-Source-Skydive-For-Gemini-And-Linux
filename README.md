@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/waterdive-logo.png" alt="WaterDive Logo" width="128" height="128" />
+</p>
+
 # WaterDive
 
 **WaterDive** is a free, lightweight, open-source Linux alternative to ChatGPT's **Skydive** app. It lets **Google Gemini**, **Anthropic Claude**, **Ollama**, or **any local OpenAI-compatible AI** (**Qwen**, **Gemma**, **gpt-oss**, Llama Vision, LM Studio, llama.cpp, vLLM) see your screen, explain what it is doing out loud, listen to your voice with a single tap of **Right Alt**, and control your **mouse and keyboard** on both **Wayland** and **X11** desktops.
@@ -495,6 +499,9 @@ python waterdive_x11.py "Open browser" --cli --live --confirm
 │   ├── gui.py            # PySide6 Skydive-style floating pill & drawer
 │   ├── backends/         # base.py, x11.py, wayland.py, mock.py
 │   └── providers/        # base.py, gemini.py, claude.py, ollama.py, mock.py
+├── assets/
+│   ├── waterdive-logo.png # Crisp 256×256 pixel-art app icon & README logo
+│   └── waterdive-logo.jpg # Original 32×32 pixel-art logo
 ├── tests/
 │   └── test_waterdive.py # Fast offline unit tests
 ├── requirements.txt
