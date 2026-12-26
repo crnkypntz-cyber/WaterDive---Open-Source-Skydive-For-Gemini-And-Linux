@@ -9,12 +9,13 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
-
-from PIL import Image
+from typing import TYPE_CHECKING, Any
 
 from ..actions import Action
-from .base import ActionResult, DisplayBackend
+from .base import ActionResult, DisplayBackend, require_pil
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 # Minimal Linux evdev keycode map for `ydotool key <code>:1 <code>:0`
 _EVDEV_CODES: dict[str, int] = {
@@ -154,6 +155,7 @@ class WaylandBackend(DisplayBackend):
         }
 
     def capture_image(self) -> Image.Image:
+        pil_image = require_pil()
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
             tmp = tf.name
         try:
@@ -164,7 +166,7 @@ class WaylandBackend(DisplayBackend):
                     cmd.extend(["-o", output])
                 cmd.append(tmp)
                 subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-                return Image.open(tmp).convert("RGB")
+                return pil_image.open(tmp).convert("RGB")
             if self._spectacle:
                 subprocess.run(
                     [self._spectacle, "-b", "-n", "-o", tmp],
@@ -173,7 +175,7 @@ class WaylandBackend(DisplayBackend):
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                 )
-                return Image.open(tmp).convert("RGB")
+                return pil_image.open(tmp).convert("RGB")
             if self._gnome_shot:
                 subprocess.run(
                     [self._gnome_shot, "-f", tmp],
@@ -182,7 +184,7 @@ class WaylandBackend(DisplayBackend):
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                 )
-                return Image.open(tmp).convert("RGB")
+                return pil_image.open(tmp).convert("RGB")
         finally:
             Path(tmp).unlink(missing_ok=True)
 

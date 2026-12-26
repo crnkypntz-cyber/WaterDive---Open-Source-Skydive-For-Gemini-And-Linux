@@ -403,6 +403,37 @@ def test_ollama_and_local_providers_and_system_prompt() -> None:
     assert user_parts[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
 
+def test_game_mode_presets_and_resolution_parsing() -> None:
+    from waterdive_core.config import GAME_MODE_PRESETS, parse_resolution
+
+    assert parse_resolution("320x180") == (320, 180)
+    assert parse_resolution("640X360") == (640, 360)
+    assert parse_resolution("bad") is None
+
+    c_snake = Config(game_mode="snake")
+    assert (c_snake.max_image_width, c_snake.max_image_height, c_snake.jpeg_quality) == GAME_MODE_PRESETS["snake"]
+    assert c_snake.history_image_keep == 1
+
+    c_fps = Config(game_mode="fps")
+    assert (c_fps.max_image_width, c_fps.max_image_height) == (640, 360)
+
+    # CLI --game-mode sets fast speed automatically unless overridden.
+    args = waterdive.build_parser().parse_args(["--game-mode", "snake", "--backend", "mock"])
+    cfg = waterdive.args_to_config(args)
+    assert cfg.game_mode == "snake" and cfg.action_speed == "fast"
+    assert (cfg.max_image_width, cfg.max_image_height) == (320, 180)
+
+    # Custom --resolution overrides the preset dimensions.
+    args_custom = waterdive.build_parser().parse_args(["--game-mode", "game", "--resolution", "240x135"])
+    cfg_custom = waterdive.args_to_config(args_custom)
+    assert (cfg_custom.max_image_width, cfg_custom.max_image_height) == (240, 135)
+
+    # Verify fast_resize backend captures at the lowered resolution.
+    backend = MockBackend(max_width=320, max_height=180, jpeg_quality=45, fast_resize=True)
+    frame = backend.capture()
+    assert frame.sent_width <= 320 and frame.sent_height <= 180
+
+
 def test_cli_check_and_mock_run(capsys) -> None:
     rc = waterdive.main(["--check", "--backend", "mock"])
     assert rc == 0

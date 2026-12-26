@@ -42,6 +42,7 @@ def create_backend(config: Config) -> DisplayBackend:
         "max_width": config.max_image_width,
         "max_height": config.max_image_height,
         "jpeg_quality": config.jpeg_quality,
+        "fast_resize": config.game_mode != "off",
     }
     if config.image_path:
         return MockBackend(image_path=config.image_path, **common)

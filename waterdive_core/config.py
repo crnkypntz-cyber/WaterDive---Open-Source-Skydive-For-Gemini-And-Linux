@@ -45,6 +45,31 @@ ACTION_SPEED_DELAYS: dict[str, float] = {
     "fast": 0.08,
 }
 
+# (max_width, max_height, jpeg_quality) — drastically lowers screenshot size for fast games.
+GAME_MODE_PRESETS: dict[str, tuple[int, int, int]] = {
+    "off": (1280, 800, 82),
+    "snake": (320, 180, 45),   # Ultra-lightweight for 2D/grid games (Snake, Tetris, Pong)
+    "game": (480, 270, 50),    # Balanced low-latency default Game Mode
+    "fps": (640, 360, 55),     # 3D readability for Minecraft, Counter-Strike, etc.
+}
+
+
+def parse_resolution(raw: str | None) -> tuple[int, int] | None:
+    """Parse a 'WxH' string like '320x180' or '480x270' into (width, height)."""
+    if not raw:
+        return None
+    cleaned = raw.strip().lower().replace("*", "x")
+    if "x" not in cleaned:
+        return None
+    w_s, _, h_s = cleaned.partition("x")
+    try:
+        w, h = int(w_s.strip()), int(h_s.strip())
+    except ValueError:
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return (max(120, min(3840, w)), max(90, min(2160, h)))
+
 DEFAULT_SYSTEM_PROMPT = (
     "You are WaterDive, a high-capability, real-time desktop computer-use AI running on Linux "
     "(native Wayland and X11).\n"
@@ -179,6 +204,7 @@ class Config:
     ptt_key: str = field(default_factory=lambda: os.environ.get("WATERDIVE_PTT_KEY", "right_alt").lower())
     overlay_enabled: bool = True
     narrate_actions: bool = True
+    game_mode: str = field(default_factory=lambda: os.environ.get("WATERDIVE_GAME_MODE", "off").lower())
     history_image_keep: int = 3
     max_tokens: int = 1024
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
@@ -193,14 +219,29 @@ class Config:
             self.api_base = self.api_base.strip().rstrip("/")
         if self.provider == "local" and not self.api_key:
             self.api_key = os.environ.get("WATERDIVE_LOCAL_API_KEY", "")
+        gm = (self.game_mode or "off").strip().lower()
+        if gm in {"1", "true", "yes", "on"}:
+            gm = "game"
+        if gm not in GAME_MODE_PRESETS:
+            gm = "off"
+        self.game_mode = gm
+        if gm != "off":
+            gw, gh, gq = GAME_MODE_PRESETS[gm]
+            if self.max_image_width == 1280 and self.max_image_height == 800:
+                self.max_image_width, self.max_image_height = gw, gh
+            if self.jpeg_quality == 82:
+                self.jpeg_quality = gq
+            if self.history_image_keep == 3:
+                self.history_image_keep = 1
         if self.action_speed not in ACTION_SPEED_DELAYS:
             self.action_speed = "balanced"
         self.display_backend = self.display_backend.strip().lower()
         self.ptt_key = (self.ptt_key or "right_alt").strip().lower()
         self.max_steps = max(1, int(self.max_steps))
         self.monitor = max(1, int(self.monitor))
-        self.max_image_width = max(320, int(self.max_image_width))
-        self.max_image_height = max(240, int(self.max_image_height))
+        self.max_image_width = max(120, int(self.max_image_width))
+        self.max_image_height = max(90, int(self.max_image_height))
+        self.jpeg_quality = max(25, min(95, int(self.jpeg_quality)))
         self.history_image_keep = max(1, int(self.history_image_keep))
 
     @property

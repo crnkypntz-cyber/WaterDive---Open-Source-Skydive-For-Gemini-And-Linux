@@ -37,7 +37,7 @@ from .audio import (
     detect_available_tts,
 )
 from .backends import create_backend, detect_session_type
-from .config import Config, default_base_url_for, default_model_for, models_for
+from .config import GAME_MODE_PRESETS, Config, default_base_url_for, default_model_for, models_for
 from .engine import WaterDiveEngine
 from .hotkeys import (
     EVDEV_KEY_CODES,
@@ -127,6 +127,14 @@ QPushButton#LiveBtn {
 }
 QPushButton#LiveBtn:hover {
     background-color: rgba(34, 197, 94, 235);
+}
+QPushButton#GameBtn {
+    background-color: rgba(124, 58, 237, 215);
+    border-color: rgba(196, 181, 253, 190);
+    color: #ffffff;
+}
+QPushButton#GameBtn:hover {
+    background-color: rgba(139, 92, 246, 240);
 }
 QComboBox, QSpinBox {
     background-color: rgba(255, 255, 255, 16);
@@ -338,6 +346,12 @@ class WaterDiveWindow(QWidget):
         self.live_btn.clicked.connect(self._on_toggle_live)
         pill_row.addWidget(self.live_btn)
 
+        self.game_btn = QPushButton("Game" if self.config.game_mode == "off" else f"Game:{self.config.game_mode}", self.pill)
+        self.game_btn.setObjectName("" if self.config.game_mode == "off" else "GameBtn")
+        self.game_btn.setToolTip("Toggle low-res fast Game Mode (Snake 320x180, Game 480x270, Minecraft/CS 640x360)")
+        self.game_btn.clicked.connect(self._on_toggle_game_mode)
+        pill_row.addWidget(self.game_btn)
+
         self.tts_btn = QPushButton("Speak" if self.config.tts_enabled else "Muted", self.pill)
         self.tts_btn.setToolTip("Toggle spoken AI output (TTS)")
         self.tts_btn.clicked.connect(self._on_toggle_tts)
@@ -479,6 +493,14 @@ class WaterDiveWindow(QWidget):
         self.overlay_cb.setChecked(self.config.overlay_enabled)
         row3.addWidget(self.overlay_cb)
 
+        row3.addWidget(QLabel("Game:"))
+        self.game_cb = QComboBox()
+        self.game_cb.addItems(["off", "snake", "game", "fps"])
+        self.game_cb.setCurrentText(self.config.game_mode)
+        self.game_cb.setToolTip("off=1280x800, snake=320x180, game=480x270, fps (Minecraft/CS)=640x360")
+        self.game_cb.currentTextChanged.connect(self._on_game_mode_changed)
+        row3.addWidget(self.game_cb)
+
         clear_marks_btn = QPushButton("Clear marks")
         clear_marks_btn.clicked.connect(self.overlay.clear_marks)
         row3.addWidget(clear_marks_btn)
@@ -557,6 +579,25 @@ class WaterDiveWindow(QWidget):
         self.live_btn.style().polish(self.live_btn)
         self._append_log("[MODE] Dry-run (safe, no mouse/keyboard input)." if dry_run else "[MODE] LIVE — AI can control mouse & keyboard.")
 
+    def _on_toggle_game_mode(self) -> None:
+        cur = self.game_cb.currentText().strip().lower()
+        self.game_cb.setCurrentText("game" if cur == "off" else "off")
+
+    def _on_game_mode_changed(self, mode: str) -> None:
+        gm = mode.strip().lower()
+        is_on = gm != "off"
+        self.game_btn.setText("Game" if not is_on else f"Game:{gm}")
+        self.game_btn.setObjectName("" if not is_on else "GameBtn")
+        self.game_btn.style().unpolish(self.game_btn)
+        self.game_btn.style().polish(self.game_btn)
+        if is_on and gm in GAME_MODE_PRESETS:
+            w, h, q = GAME_MODE_PRESETS[gm]
+            self.speed_cb.setCurrentText("fast")
+            self._append_log(f"[GAME MODE] {gm} ({w}x{h}, q={q}, speed=fast)")
+        else:
+            self._append_log(f"[GAME MODE] off ({self.config.max_image_width}x{self.config.max_image_height})")
+        self._refresh_status_line()
+
     def _refresh_status_line(self) -> None:
         session = detect_session_type()
         pstat = provider_status()
@@ -566,8 +607,10 @@ class WaterDiveWindow(QWidget):
         tts_eng = self.tts.active_engine
         stt_eng = self.transcriber.active_engine if self.stt_cb.currentText() == "auto" else self.stt_cb.currentText()
         hk_msg = self._hotkey_listener.status_message if self._hotkey_listener else "off"
+        gm = self.game_cb.currentText().strip().lower() if hasattr(self, "game_cb") else self.config.game_mode
+        rw, rh, _rq = GAME_MODE_PRESETS.get(gm, (self.config.max_image_width, self.config.max_image_height, self.config.jpeg_quality))
         self.status_line.setText(
-            f"Session: {session} | Gemini: {g_ok} | Claude: {c_ok} | Mic: {mic_ok} | STT: {stt_eng} | TTS: {tts_eng} | Tap-to-speak: {hk_msg} | Stop: Esc×2"
+            f"Session: {session} | Res: {rw}x{rh} ({gm}) | Gemini: {g_ok} | Claude: {c_ok} | Mic: {mic_ok} | STT: {stt_eng} | TTS: {tts_eng} | Tap: {hk_msg} | Stop: Esc×2"
         )
 
     def _position_bottom_center(self) -> None:
@@ -680,6 +723,11 @@ class WaterDiveWindow(QWidget):
         self._on_submit()
 
     def _build_runtime_config(self) -> Config:
+        gm = self.game_cb.currentText().strip().lower() if hasattr(self, "game_cb") else self.config.game_mode
+        if gm != "off" and gm in GAME_MODE_PRESETS:
+            mw, mh, jq = GAME_MODE_PRESETS[gm]
+        else:
+            mw, mh, jq = self.config.max_image_width, self.config.max_image_height, self.config.jpeg_quality
         return Config(
             provider=self.provider_cb.currentText().strip().lower(),
             model=self.model_cb.currentText().strip(),
@@ -688,8 +736,9 @@ class WaterDiveWindow(QWidget):
             display_backend=self.backend_cb.currentText().strip().lower(),
             monitor=self.monitor_sb.value(),
             max_steps=self.steps_sb.value(),
-            max_image_width=self.config.max_image_width,
-            max_image_height=self.config.max_image_height,
+            max_image_width=mw,
+            max_image_height=mh,
+            jpeg_quality=jq,
             image_path=self.config.image_path,
             dry_run=self.dry_run_cb.isChecked(),
             confirm=self.confirm_cb.isChecked(),
@@ -702,6 +751,7 @@ class WaterDiveWindow(QWidget):
             ptt_key=self._ptt_key,
             overlay_enabled=self.overlay_cb.isChecked(),
             narrate_actions=self.config.narrate_actions,
+            game_mode=gm,
             system_prompt=self.config.system_prompt,
         )
 

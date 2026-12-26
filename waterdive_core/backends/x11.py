@@ -8,12 +8,13 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
-
-from PIL import Image
+from typing import TYPE_CHECKING, Any
 
 from ..actions import Action
-from .base import ActionResult, DisplayBackend
+from .base import ActionResult, DisplayBackend, require_pil
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 _X11_KEY_MAP = {
     "ctrl": "Control_L",
@@ -88,6 +89,7 @@ class X11Backend(DisplayBackend):
         }
 
     def capture_image(self) -> Image.Image:
+        pil_image = require_pil()
         # Fast path: mss
         try:
             import mss
@@ -95,7 +97,7 @@ class X11Backend(DisplayBackend):
             with mss.mss() as sct:
                 idx = self.monitor if self.monitor < len(sct.monitors) else 1
                 shot = sct.grab(sct.monitors[idx])
-                return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+                return pil_image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         except Exception:
             pass
 
@@ -105,10 +107,10 @@ class X11Backend(DisplayBackend):
         try:
             if self._scrot:
                 subprocess.run([self._scrot, "-o", tmp], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return Image.open(tmp).convert("RGB")
+                return pil_image.open(tmp).convert("RGB")
             if self._import:
                 subprocess.run([self._import, "-window", "root", tmp], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return Image.open(tmp).convert("RGB")
+                return pil_image.open(tmp).convert("RGB")
         finally:
             Path(tmp).unlink(missing_ok=True)
 

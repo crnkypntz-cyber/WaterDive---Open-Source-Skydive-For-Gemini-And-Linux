@@ -433,6 +433,8 @@ python waterdive_x11.py "Open browser" --cli --live --confirm
 | `--max-steps` | `20` | Maximum AI turns per task |
 | `--image` | *(none)* | Static PNG/JPG for safe offline testing |
 | `--speed` | `balanced` | `deliberate`, `balanced`, or `fast` |
+| `--game-mode` | `off` | Low-res fast mode for games: `snake` (`320×180`), `game` (`480×270`), `fps` (`640×360` for Minecraft/Counter-Strike) |
+| `--resolution` | *(preset)* | Custom screenshot cap (e.g. `--resolution 320x180` or `480x270`) |
 | `--live` | off (dry-run) | Enable real OS mouse & keyboard control |
 | `--confirm` | off in live CLI / on in GUI | Ask before executing mutating/sensitive actions |
 | `--tts` / `--no-tts` | `auto` | Choose or disable spoken AI output |

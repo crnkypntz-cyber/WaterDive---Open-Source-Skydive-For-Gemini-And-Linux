@@ -6,11 +6,25 @@ import base64
 import io
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
-
-from PIL import Image
+from typing import TYPE_CHECKING, Any
 
 from ..actions import Action
+
+if TYPE_CHECKING:
+    from PIL import Image
+
+
+def require_pil():
+    """Import Pillow lazily so --check and CLI help work even before .venv is activated."""
+    try:
+        from PIL import Image
+
+        return Image
+    except ImportError as exc:
+        raise RuntimeError(
+            "Pillow is required for screen capture and image scaling. "
+            "Activate your virtualenv (`source .venv/bin/activate`) or run: pip install pillow"
+        ) from exc
 
 
 @dataclass
@@ -48,8 +62,10 @@ def encode_pil_frame(
     max_height: int = 800,
     prefer_jpeg: bool = True,
     jpeg_quality: int = 82,
+    fast_resize: bool = False,
 ) -> ScreenFrame:
     """Resize a PIL image proportionally to fit model limits and encode it compactly."""
+    pil_image = require_pil()
     display_w, display_h = img.size
     rgb = img.convert("RGB")
 
@@ -59,7 +75,9 @@ def encode_pil_frame(
     sent_h = max(1, int(round(display_h * scale)))
 
     if (sent_w, sent_h) != (display_w, display_h):
-        resized = rgb.resize((sent_w, sent_h), Image.Resampling.LANCZOS)
+        # BILINEAR is significantly faster than LANCZOS for low-res Game Mode frames.
+        resample = pil_image.Resampling.BILINEAR if fast_resize else pil_image.Resampling.LANCZOS
+        resized = rgb.resize((sent_w, sent_h), resample)
     else:
         resized = rgb
 
@@ -127,11 +145,13 @@ class DisplayBackend(ABC):
         max_width: int = 1280,
         max_height: int = 800,
         jpeg_quality: int = 82,
+        fast_resize: bool = False,
     ) -> None:
         self.monitor = max(1, monitor)
         self.max_width = max_width
         self.max_height = max_height
         self.jpeg_quality = jpeg_quality
+        self.fast_resize = fast_resize
         self._last_cursor: tuple[int, int] = (0, 0)
 
     @abstractmethod
@@ -146,6 +166,7 @@ class DisplayBackend(ABC):
             max_height=self.max_height,
             prefer_jpeg=prefer_jpeg,
             jpeg_quality=self.jpeg_quality,
+            fast_resize=self.fast_resize,
         )
 
     def capture_region(self, region: tuple[int, int, int, int], *, prefer_jpeg: bool = True) -> ScreenFrame:

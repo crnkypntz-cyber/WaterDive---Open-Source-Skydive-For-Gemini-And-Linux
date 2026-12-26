@@ -151,9 +151,11 @@ class WaterDiveEngine:
         final_text = ""
 
         mode = "DRY-RUN" if self.config.dry_run else ("LIVE+CONFIRM" if self.config.confirm else "LIVE")
+        gm_tag = f" game={self.config.game_mode}" if self.config.game_mode != "off" else ""
         self._emit_log(
             f"[START] provider={self.provider.name} model={self.provider.model} "
-            f"backend={self.backend.name} mode={mode} speed={self.config.action_speed}"
+            f"backend={self.backend.name} mode={mode} speed={self.config.action_speed} "
+            f"res={self.config.max_image_width}x{self.config.max_image_height}{gm_tag}"
             + (" voice=direct-audio" if audio_bytes else "")
         )
         self.audit.log(

@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
-
-from PIL import Image, ImageDraw
+from typing import TYPE_CHECKING, Any
 
 from ..actions import Action
-from .base import ActionResult, DisplayBackend
+from .base import ActionResult, DisplayBackend, require_pil
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 def _generate_demo_desktop(width: int = 1280, height: int = 720) -> Image.Image:
-    img = Image.new("RGB", (width, height), (20, 24, 34))
+    pil_image = require_pil()
+    from PIL import ImageDraw
+
+    img = pil_image.new("RGB", (width, height), (20, 24, 34))
     draw = ImageDraw.Draw(img)
     # Minimal mock window so coordinate targeting demos look realistic.
     draw.rectangle([160, 100, 1120, 620], fill=(32, 38, 52), outline=(88, 130, 210), width=2)
@@ -41,7 +45,7 @@ class MockBackend(DisplayBackend):
 
     def capture_image(self) -> Image.Image:
         if self.image_path and self.image_path.is_file():
-            return Image.open(self.image_path).convert("RGB")
+            return require_pil().open(self.image_path).convert("RGB")
         return _generate_demo_desktop(self.max_width, min(self.max_height, 720))
 
     def _execute_live(self, action: Action) -> ActionResult:

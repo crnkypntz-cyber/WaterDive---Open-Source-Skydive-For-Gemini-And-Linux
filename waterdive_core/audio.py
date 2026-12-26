@@ -374,7 +374,8 @@ class MicRecorder:
         try:
             time.sleep(max(0.2, seconds))
         finally:
-            return self.stop()
+            wav_bytes = self.stop()
+        return wav_bytes
 
 
 class SpeechTranscriber:

@@ -17,6 +17,7 @@ from waterdive_core.audio import (
     detect_available_tts,
 )
 from waterdive_core.backends import create_backend, detect_session_type
+from waterdive_core.config import GAME_MODE_PRESETS, parse_resolution
 from waterdive_core.engine import WaterDiveEngine
 from waterdive_core.hotkeys import detect_global_hotkey_support, normalize_ptt_key, ptt_key_label
 from waterdive_core.providers import probe_local_endpoint, probe_ollama, provider_status
@@ -47,7 +48,16 @@ def build_parser(*, default_backend: str = "auto", include_prompt: bool = True, 
     parser.add_argument("--monitor", type=int, default=1, help="Monitor index (1-based).")
     parser.add_argument("--max-steps", type=int, default=20, help="Maximum agent loop turns.")
     parser.add_argument("--image", default=None, help="Static PNG/JPG fallback frame (safe dry-run testing).")
-    parser.add_argument("--speed", choices=["deliberate", "balanced", "fast"], default="balanced", help="Action pacing.")
+    parser.add_argument("--speed", choices=["deliberate", "balanced", "fast"], default=None, help="Action pacing.")
+    parser.add_argument(
+        "--game-mode",
+        nargs="?",
+        const="game",
+        default=None,
+        choices=["off", "snake", "game", "fps"],
+        help="Low-res fast screenshot mode for games: snake (320x180), game (480x270), fps/Minecraft/CS (640x360).",
+    )
+    parser.add_argument("--resolution", default="", help="Custom screenshot max resolution (e.g. 320x180, 480x270, 640x360).")
     parser.add_argument("--live", action="store_true", help="Enable live OS mouse/keyboard input (default is dry-run).")
     parser.add_argument("--confirm", action="store_true", help="Prompt before executing mutating or sensitive actions.")
     parser.add_argument("--tts", choices=["auto", "piper", "espeak-ng", "spd-say", "festival", "gemini", "off"], default="auto", help="Text-to-speech engine.")
@@ -71,7 +81,6 @@ def args_to_config(args: argparse.Namespace) -> Config:
         "monitor": args.monitor,
         "max_steps": args.max_steps,
         "image_path": args.image,
-        "action_speed": args.speed,
         "dry_run": not args.live,
         "confirm": bool(args.confirm) or not args.live,
         "audit_log": args.audit_log,
@@ -80,6 +89,15 @@ def args_to_config(args: argparse.Namespace) -> Config:
         "stt_engine": args.stt,
         "overlay_enabled": not args.no_overlay,
     }
+    if args.game_mode is not None:
+        kwargs["game_mode"] = args.game_mode
+        if args.game_mode in GAME_MODE_PRESETS and args.game_mode != "off" and args.speed is None:
+            kwargs["action_speed"] = "fast"
+    if args.speed is not None:
+        kwargs["action_speed"] = args.speed
+    parsed_res = parse_resolution(args.resolution)
+    if parsed_res is not None:
+        kwargs["max_image_width"], kwargs["max_image_height"] = parsed_res
     if args.provider:
         kwargs["provider"] = args.provider
     if args.model:
@@ -106,6 +124,7 @@ def print_doctor(config: Config) -> None:
     print(f"  Session detected : {session}")
     print(f"  Active backend   : {caps}")
     print(f"  Mode             : {'DRY-RUN (no OS input)' if config.dry_run else ('LIVE + CONFIRM' if config.confirm else 'LIVE (auto mouse/keyboard)')}")
+    print(f"  Game mode        : {config.game_mode} (max screenshot {config.max_image_width}x{config.max_image_height}, q={config.jpeg_quality})")
     print(f"  Gemini           : sdk={'yes' if pstat['gemini']['sdk'] else 'no'}, key={'yes' if pstat['gemini']['api_key'] else 'no'}")
     print(f"  Claude           : sdk={'yes' if pstat['claude']['sdk'] else 'no'}, key={'yes' if pstat['claude']['api_key'] else 'no'}")
     ol_models = f" ({', '.join(ol['models'][:4])})" if ol["models"] else ""
