@@ -130,8 +130,6 @@ cd WaterDive---Open-Source-Skydive-For-Gemini-And-Linux
 
 python3 -m venv .venv
 source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
 ```
 
 ### 2. Choose Cloud API key(s), Local AI, or both
