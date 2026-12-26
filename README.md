@@ -31,7 +31,8 @@
 18. [Troubleshooting](#troubleshooting)
 19. [Safety, Privacy & Audit Logs](#safety-privacy--audit-logs)
 20. [Running Tests](#running-tests)
-21. [License](#license)
+21. [Uninstall Guide](#uninstall-guide)
+22. [License](#license)
 
 ---
 
@@ -530,6 +531,91 @@ python waterdive_x11.py "Open browser" --cli --live --confirm
 pip install pytest
 pytest -v
 ```
+
+---
+
+## Uninstall Guide
+
+Follow the steps you need — you can stop after step 2 if you only want to remove WaterDive itself while keeping your system packages and Ollama models.
+
+### 1. Stop WaterDive (and optional `ydotoold`)
+
+Close the floating pill (`✕` button or `Ctrl+C` in the terminal). If you enabled `ydotoold` solely for WaterDive on Wayland, stop and disable it:
+
+```bash
+systemctl --user disable --now ydotool 2>/dev/null || true
+sudo systemctl disable --now ydotool 2>/dev/null || true
+```
+
+### 2. Remove WaterDive files, virtualenv, config, and logs
+
+If you installed it as an editable package inside a virtualenv:
+
+```bash
+source .venv/bin/activate
+pip uninstall -y waterdive
+deactivate
+```
+
+Then delete the repository folder (which also removes `.venv`, `.env`, and `waterdive_audit.jsonl`):
+
+```bash
+cd ..
+rm -rf WaterDive---Open-Source-Skydive-For-Gemini-And-Linux
+```
+
+*(If you only want to reset your keys/logs without deleting the repo, run `rm -f .env waterdive_audit.jsonl` inside the repo instead.)*
+
+### 3. Undo optional Wayland `/dev/uinput` & `input` group changes
+
+Only run this if no other tool on your system needs `ydotool` or raw `/dev/input` access:
+
+```bash
+sudo rm -f /etc/udev/rules.d/80-uinput.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+
+# Optional: remove yourself from the input group (takes effect after re-login)
+sudo gpasswd -d "$USER" input
+```
+
+### 4. Remove optional system packages
+
+Only remove packages you installed exclusively for WaterDive:
+
+```bash
+# CachyOS / Arch Linux
+sudo pacman -Rns xdotool scrot grim ydotool wtype espeak-ng portaudio
+
+# Ubuntu / Linux Mint / Debian
+sudo apt remove -y xdotool scrot grim ydotool wtype espeak-ng portaudio19-dev
+sudo apt autoremove -y
+
+# Fedora
+sudo dnf remove -y xdotool scrot grim ydotool wtype espeak-ng portaudio-devel
+```
+
+### 5. Remove optional Ollama models or local voice caches
+
+```bash
+# Remove specific Ollama models you pulled for WaterDive
+ollama rm qwen3-vl:8b qwen2.5vl:7b gemma3:12b gemma3:4b gpt-oss:20b llama3.2-vision:11b
+
+# Optional: remove cached faster-whisper models (if installed)
+rm -rf ~/.cache/huggingface/hub/models--Systran--faster-whisper-*
+```
+
+To remove **Ollama** completely as well, follow the official Linux uninstall steps:
+
+```bash
+sudo systemctl stop ollama
+sudo systemctl disable ollama
+sudo rm -f /etc/systemd/system/ollama.service
+sudo rm -f "$(command -v ollama)"
+sudo rm -rf /usr/share/ollama ~/.ollama
+```
+
+---
 
 ## License
 
