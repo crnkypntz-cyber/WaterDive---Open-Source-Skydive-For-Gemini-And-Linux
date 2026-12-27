@@ -146,7 +146,7 @@ nano .env
 # Or edit with vim:
 vim .env
 # start
-        python waterdive_wayland.py
+python waterdive_wayland.py
 # start ydtool for input in wayland
 set -Ux YDOTOOL_SOCKET /run/user/(id -u)/.ydotool_socket
 ```
