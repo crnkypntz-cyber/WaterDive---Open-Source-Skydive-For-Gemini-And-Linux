@@ -775,3 +775,85 @@ def test_mouse_workflows_fast_delays_and_immediate_dispatch(tmp_path: Path) -> N
     assert events.index("exec:click") < events.index("text:Clicking Next")
 
 
+def test_empty_response_retry_warn_context_toggle_and_math_prompt(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from waterdive_core.config import DEFAULT_SYSTEM_PROMPT
+    from waterdive_core.providers.base import ProviderTurn
+    from waterdive_core.providers.gemini import _extract_gemini_text
+
+    # 1. System prompt includes math test A/B/C/D reasoning & bubble selection.
+    low = DEFAULT_SYSTEM_PROMPT.lower()
+    assert "math" in low and "a, b, c, d" in low and "bubble" in low
+    assert "never return an empty response" in low
+
+    # 2. Granular CLI resolution, quality, and --no-context work in & out of Game Mode.
+    args = waterdive.build_parser().parse_args(["--game-mode", "fps", "--resolution", "800x450", "--quality", "72", "--no-context"])
+    cfg_cli = waterdive.args_to_config(args)
+    assert (cfg_cli.max_image_width, cfg_cli.max_image_height, cfg_cli.jpeg_quality) == (800, 450, 72)
+    assert cfg_cli.use_context is False
+
+    # 3. Gemini _extract_gemini_text handles interaction.outputs fallback.
+    fake_inter = SimpleNamespace(steps=[], outputs=[SimpleNamespace(type="output_text", text="Answer is B")], output_text=None)
+    assert _extract_gemini_text(fake_inter) == "Answer is B"
+
+    # 4. Empty response retries once; if still empty, logs [WARN] instead of false [DONE] 1 step(s).
+    class AlwaysEmptyProvider(MockProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.starts = 0
+
+        def start_task(self, prompt: str, frame: ScreenFrame, **kwargs):
+            self.starts += 1
+            return ProviderTurn(text="", actions=[], done=True)
+
+    emp = AlwaysEmptyProvider()
+    logs: list[str] = []
+    cfg_emp = Config(provider="mock", display_backend="mock", tts_enabled=False, dry_run=True, retry_empty_response=True, audit_log=str(tmp_path / "empty.jsonl"))
+    eng_emp = WaterDiveEngine(cfg_emp, backend=MockBackend(), provider=emp, on_log=logs.append)
+    try:
+        eng_emp.run("Solve 2+2")
+    finally:
+        eng_emp.close()
+
+    assert emp.starts == 2
+    assert any("[RETRY]" in ln for ln in logs)
+    assert any("[WARN]" in ln for ln in logs)
+    assert not any("[DONE] Completed in 1 step(s)." in ln for ln in logs)
+
+    # 5. use_context=False calls reset()+start_task() on each step instead of continue_task().
+    class StatelessCheckProvider(MockProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.resets = 0
+            self.starts = 0
+            self.continues = 0
+
+        def reset(self) -> None:
+            self.resets += 1
+
+        def start_task(self, prompt: str, frame: ScreenFrame, **kwargs):
+            self.starts += 1
+            if self.starts == 1:
+                return ProviderTurn(text="Checking", actions=[Action(kind="screenshot")], done=False)
+            return ProviderTurn(text="Selected B", actions=[], done=True)
+
+        def continue_task(self, actions_and_results, frame: ScreenFrame, *, user_steer=None):
+            self.continues += 1
+            return ProviderTurn(text="Should not be called", actions=[], done=True)
+
+    sp = StatelessCheckProvider()
+    ctx_logs: list[str] = []
+    cfg_ctx = Config(provider="mock", display_backend="mock", tts_enabled=False, dry_run=True, use_context=False, audit_log=str(tmp_path / "noctx.jsonl"))
+    eng_ctx = WaterDiveEngine(cfg_ctx, backend=MockBackend(), provider=sp, on_log=ctx_logs.append)
+    try:
+        eng_ctx.run("Pick answer B")
+    finally:
+        eng_ctx.close()
+
+    assert sp.starts == 2
+    assert sp.continues == 0
+    assert sp.resets == 1
+    assert any("context=off" in ln for ln in ctx_logs)
+
+
+

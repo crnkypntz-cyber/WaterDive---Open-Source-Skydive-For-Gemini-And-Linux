@@ -496,6 +496,16 @@ class WaterDiveWindow(QWidget):
         self.auto_send_voice_cb.setChecked(self.config.auto_send_voice)
         sg.addWidget(self.auto_send_voice_cb, 2, 1)
 
+        self.use_context_cb = QCheckBox("Use previous responses & prompts (context)")
+        self.use_context_cb.setToolTip("When on, the AI remembers prior steps/responses in the task. Turn off to treat every step fresh using only the current screenshot & prompt.")
+        self.use_context_cb.setChecked(self.config.use_context)
+        sg.addWidget(self.use_context_cb, 3, 0)
+
+        self.retry_empty_cb = QCheckBox("Auto-retry if AI returns no output")
+        self.retry_empty_cb.setToolTip("Retries once with a fresh screenshot instead of falsely stopping if the model sends a blank reply.")
+        self.retry_empty_cb.setChecked(self.config.retry_empty_response)
+        sg.addWidget(self.retry_empty_cb, 3, 1)
+
         s_lay.addWidget(safety_box)
 
         # Group 2: AI Service & Model
@@ -532,9 +542,12 @@ class WaterDiveWindow(QWidget):
         ai_lay.addLayout(url_row)
         s_lay.addWidget(ai_box)
 
-        # Group 3: Speed, Screen & Game Mode
-        disp_box = QGroupBox("Speed && Screen")
-        row2 = QHBoxLayout(disp_box)
+        # Group 3: Speed, Screen & Granular Resolution Controls
+        disp_box = QGroupBox("Speed, Screen && Resolution")
+        disp_lay = QVBoxLayout(disp_box)
+        disp_lay.setSpacing(6)
+
+        row2 = QHBoxLayout()
         row2.addWidget(QLabel("Speed:"))
         self.speed_cb = QComboBox()
         self.speed_cb.addItems(["fast", "balanced", "deliberate"])
@@ -546,7 +559,7 @@ class WaterDiveWindow(QWidget):
         self.game_cb = QComboBox()
         self.game_cb.addItems(["off", "snake", "game", "fps"])
         self.game_cb.setCurrentText(self.config.game_mode)
-        self.game_cb.setToolTip("off = full crisp screen (1280×800). Game modes use low-res fast capture + unlimited steps + no confirm popups.")
+        self.game_cb.setToolTip("Presets auto-fill Width/Height/Quality (which you can still fine-tune below). Game modes use unlimited steps + no confirm popups.")
         self.game_cb.currentTextChanged.connect(self._on_game_mode_changed)
         row2.addWidget(self.game_cb)
 
@@ -568,6 +581,53 @@ class WaterDiveWindow(QWidget):
         self.steps_sb.setValue(self.config.max_steps)
         self.steps_sb.setToolTip("Limit on AI turns per task (ignored / unlimited when Game Mode is on).")
         row2.addWidget(self.steps_sb)
+        disp_lay.addLayout(row2)
+
+        res_row = QHBoxLayout()
+        res_row.addWidget(QLabel("Width:"))
+        self.res_w_sb = QSpinBox()
+        self.res_w_sb.setRange(120, 3840)
+        self.res_w_sb.setSingleStep(10)
+        self.res_w_sb.setValue(self.config.max_image_width)
+        self.res_w_sb.setSuffix(" px")
+        self.res_w_sb.setToolTip("Max screenshot width sent to the AI (works in and out of Game Mode).")
+        self.res_w_sb.valueChanged.connect(lambda _v: self._refresh_status_line())
+        res_row.addWidget(self.res_w_sb)
+
+        res_row.addWidget(QLabel("Height:"))
+        self.res_h_sb = QSpinBox()
+        self.res_h_sb.setRange(90, 2160)
+        self.res_h_sb.setSingleStep(10)
+        self.res_h_sb.setValue(self.config.max_image_height)
+        self.res_h_sb.setSuffix(" px")
+        self.res_h_sb.setToolTip("Max screenshot height sent to the AI (works in and out of Game Mode).")
+        self.res_h_sb.valueChanged.connect(lambda _v: self._refresh_status_line())
+        res_row.addWidget(self.res_h_sb)
+
+        res_row.addWidget(QLabel("Quality:"))
+        self.quality_sb = QSpinBox()
+        self.quality_sb.setRange(25, 95)
+        self.quality_sb.setValue(self.config.jpeg_quality)
+        self.quality_sb.setSuffix("%")
+        self.quality_sb.setToolTip("Screenshot JPEG quality (higher = sharper small text/math, lower = faster).")
+        self.quality_sb.valueChanged.connect(lambda _v: self._refresh_status_line())
+        res_row.addWidget(self.quality_sb)
+
+        res_row.addWidget(QLabel("Frames Kept:"))
+        self.history_frames_sb = QSpinBox()
+        self.history_frames_sb.setRange(1, 8)
+        self.history_frames_sb.setValue(self.config.history_image_keep)
+        self.history_frames_sb.setToolTip("Number of recent screenshots retained in history when Context is enabled.")
+        res_row.addWidget(self.history_frames_sb)
+
+        res_row.addWidget(QLabel("Max Tokens:"))
+        self.max_tokens_sb = QSpinBox()
+        self.max_tokens_sb.setRange(256, 8192)
+        self.max_tokens_sb.setSingleStep(128)
+        self.max_tokens_sb.setValue(self.config.max_tokens)
+        self.max_tokens_sb.setToolTip("Maximum response length per AI step (increase for detailed math reasoning).")
+        res_row.addWidget(self.max_tokens_sb)
+        disp_lay.addLayout(res_row)
         s_lay.addWidget(disp_box)
 
         # Group 4: Voice & Microphone
@@ -605,10 +665,21 @@ class WaterDiveWindow(QWidget):
         self.stt_url_edit.setPlaceholderText("http://127.0.0.1:8080/v1/audio/transcriptions (whisper.cpp / Speaches / LocalAI)")
         self.stt_url_edit.setText(self.config.stt_url)
         self.stt_url_edit.textChanged.connect(lambda txt: setattr(self.transcriber, "url", txt.strip()))
-        stt_url_row.addWidget(self.stt_url_edit, 1)
+        stt_url_row.addWidget(self.stt_url_edit, 2)
+
+        self.stt_model_label = QLabel("STT Model:")
+        stt_url_row.addWidget(self.stt_model_label)
+        self.stt_model_edit = QLineEdit()
+        self.stt_model_edit.setPlaceholderText("whisper-1")
+        self.stt_model_edit.setText(self.config.stt_model)
+        self.stt_model_edit.textChanged.connect(lambda txt: setattr(self.transcriber, "model", txt.strip()))
+        stt_url_row.addWidget(self.stt_model_edit, 1)
+
         is_local_stt = self.config.stt_engine == "local"
         self.stt_url_label.setVisible(is_local_stt)
         self.stt_url_edit.setVisible(is_local_stt)
+        self.stt_model_label.setVisible(is_local_stt)
+        self.stt_model_edit.setVisible(is_local_stt)
         v_lay.addLayout(stt_url_row)
         s_lay.addWidget(voice_box)
 
@@ -679,6 +750,9 @@ class WaterDiveWindow(QWidget):
         if hasattr(self, "stt_url_label"):
             self.stt_url_label.setVisible(is_local)
             self.stt_url_edit.setVisible(is_local)
+        if hasattr(self, "stt_model_label"):
+            self.stt_model_label.setVisible(is_local)
+            self.stt_model_edit.setVisible(is_local)
         self._refresh_status_line()
 
     def _start_hotkey_listener(self, key_name: str) -> None:
@@ -724,12 +798,23 @@ class WaterDiveWindow(QWidget):
         self.game_btn.setObjectName("" if not is_on else "GameBtn")
         self.game_btn.style().unpolish(self.game_btn)
         self.game_btn.style().polish(self.game_btn)
+        preset = GAME_MODE_PRESETS.get(gm, GAME_MODE_PRESETS["off"])
+        if hasattr(self, "res_w_sb"):
+            self.res_w_sb.blockSignals(True)
+            self.res_h_sb.blockSignals(True)
+            self.quality_sb.blockSignals(True)
+            self.res_w_sb.setValue(preset[0])
+            self.res_h_sb.setValue(preset[1])
+            self.quality_sb.setValue(preset[2])
+            self.res_w_sb.blockSignals(False)
+            self.res_h_sb.blockSignals(False)
+            self.quality_sb.blockSignals(False)
         if is_on and gm in GAME_MODE_PRESETS:
-            w, h, q = GAME_MODE_PRESETS[gm]
+            w, h, q = preset
             self.speed_cb.setCurrentText("fast")
-            self._append_log(f"[GAME MODE] {gm} ({w}x{h}, q={q}, speed=fast, steps=unlimited, no confirm prompts)")
+            self._append_log(f"[GAME MODE] {gm} ({w}x{h}, q={q}%, speed=fast, steps=unlimited, no confirm prompts — you can still adjust Width/Height/Quality)")
         else:
-            self._append_log(f"[GAME MODE] off ({self.config.max_image_width}x{self.config.max_image_height})")
+            self._append_log(f"[GAME MODE] off ({preset[0]}x{preset[1]}, q={preset[2]}%)")
         self._refresh_status_line()
 
     def _refresh_status_line(self) -> None:
@@ -742,10 +827,13 @@ class WaterDiveWindow(QWidget):
         stt_eng = self.transcriber.active_engine if self.stt_cb.currentText() == "auto" else self.stt_cb.currentText()
         hk_msg = self._hotkey_listener.status_message if self._hotkey_listener else "off"
         gm = self.game_cb.currentText().strip().lower() if hasattr(self, "game_cb") else self.config.game_mode
-        rw, rh, _rq = GAME_MODE_PRESETS.get(gm, (self.config.max_image_width, self.config.max_image_height, self.config.jpeg_quality))
+        rw = self.res_w_sb.value() if hasattr(self, "res_w_sb") else self.config.max_image_width
+        rh = self.res_h_sb.value() if hasattr(self, "res_h_sb") else self.config.max_image_height
+        rq = self.quality_sb.value() if hasattr(self, "quality_sb") else self.config.jpeg_quality
         steps_lbl = "unlimited" if gm != "off" else str(self.steps_sb.value())
+        ctx_lbl = "on" if (not hasattr(self, "use_context_cb") or self.use_context_cb.isChecked()) else "off"
         self.status_line.setText(
-            f"Session: {session} | Res: {rw}x{rh} ({gm}, steps={steps_lbl}) | Gemini: {g_ok} | Claude: {c_ok} | Mic: {mic_ok} | STT: {stt_eng} | TTS: {tts_eng} | Tap: {hk_msg} | Stop: Esc×2"
+            f"Session: {session} | Res: {rw}x{rh} q={rq}% ({gm}, steps={steps_lbl}, ctx={ctx_lbl}) | Gemini: {g_ok} | Claude: {c_ok} | Mic: {mic_ok} | STT: {stt_eng} | TTS: {tts_eng} | Tap: {hk_msg} | Stop: Esc×2"
         )
 
     def _position_bottom_center(self) -> None:
@@ -879,11 +967,14 @@ class WaterDiveWindow(QWidget):
 
     def _build_runtime_config(self) -> Config:
         gm = self.game_cb.currentText().strip().lower() if hasattr(self, "game_cb") else self.config.game_mode
-        if gm != "off" and gm in GAME_MODE_PRESETS:
+        if hasattr(self, "res_w_sb"):
+            mw, mh, jq = self.res_w_sb.value(), self.res_h_sb.value(), self.quality_sb.value()
+        elif gm != "off" and gm in GAME_MODE_PRESETS:
             mw, mh, jq = GAME_MODE_PRESETS[gm]
         else:
             mw, mh, jq = self.config.max_image_width, self.config.max_image_height, self.config.jpeg_quality
         stt_url = self.stt_url_edit.text().strip() if hasattr(self, "stt_url_edit") else self.config.stt_url
+        stt_model = self.stt_model_edit.text().strip() if hasattr(self, "stt_model_edit") else self.config.stt_model
         return Config(
             provider=self.provider_cb.currentText().strip().lower(),
             model=self.model_cb.currentText().strip(),
@@ -905,12 +996,16 @@ class WaterDiveWindow(QWidget):
             piper_model=self.config.piper_model,
             stt_engine=self.stt_cb.currentText().strip().lower(),
             stt_url=stt_url or self.config.stt_url,
-            stt_model=self.config.stt_model,
+            stt_model=stt_model or self.config.stt_model,
             stt_api_key=self.config.stt_api_key,
             ptt_key=self._ptt_key,
             overlay_enabled=self.overlay_cb.isChecked(),
             narrate_actions=self.narrate_cb.isChecked() if hasattr(self, "narrate_cb") else self.config.narrate_actions,
             auto_send_voice=self.auto_send_voice_cb.isChecked() if hasattr(self, "auto_send_voice_cb") else self.config.auto_send_voice,
+            use_context=self.use_context_cb.isChecked() if hasattr(self, "use_context_cb") else self.config.use_context,
+            retry_empty_response=self.retry_empty_cb.isChecked() if hasattr(self, "retry_empty_cb") else self.config.retry_empty_response,
+            history_image_keep=self.history_frames_sb.value() if hasattr(self, "history_frames_sb") else self.config.history_image_keep,
+            max_tokens=self.max_tokens_sb.value() if hasattr(self, "max_tokens_sb") else self.config.max_tokens,
             game_mode=gm,
             system_prompt=self.config.system_prompt,
         )

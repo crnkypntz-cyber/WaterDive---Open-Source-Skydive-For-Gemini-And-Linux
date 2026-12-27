@@ -417,7 +417,7 @@ The default tap-to-speak hotkey is **`Right Alt`** (`right_alt` / Linux evdev `K
 - **`Speak` / `Muted`** toggle for spoken AI output.
 - **`Go` / `Stop`** (`Esc×2` also triggers emergency stop immediately — cancels pending STT, stops TTS/recorder, clears overlay, and ignores late callbacks).
 - **`Settings ▴` Panel:** Expands upward with two clean tabs:
-  - **Settings:** Beginner-friendly grouped toggles (*Safe preview mode*, *Ask me before sensitive actions*, *Show on-screen click & scroll highlights*, *Narrate each click & key out loud*, *Speak AI replies out loud*, *Auto-send voice right after speaking*), **AI Service** (Provider, Model, Local URL), **Speed & Screen** (Speed, Game Mode, Backend, Monitor, Max Steps), and **Voice & Microphone** (Reply Voice, Mic STT, STT Server URL, Tap Key).
+  - **Settings:** Beginner-friendly grouped toggles (*Safe preview mode*, *Ask me before sensitive actions*, *Show on-screen click & scroll highlights*, *Narrate each click & key out loud*, *Speak AI replies out loud*, *Auto-send voice right after speaking*, *Use previous responses & prompts (context)*, *Auto-retry if AI returns no output*), **AI Service** (Provider, Model, Local URL), **Speed, Screen & Resolution** (Speed, Game Mode, Backend, Monitor, Max Steps, **Width**, **Height**, **Quality**, **Frames Kept**, **Max Tokens** — editable both in and out of Game Mode), and **Voice & Microphone** (Reply Voice, Mic STT, STT Server URL, STT Model, Tap Key).
   - **Activity Log:** Live action/scroll log with `Clear Log` button and status footer.
 
 ---

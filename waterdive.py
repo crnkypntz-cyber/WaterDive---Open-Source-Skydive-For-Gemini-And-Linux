@@ -58,7 +58,9 @@ def build_parser(*, default_backend: str = "auto", include_prompt: bool = True, 
         choices=["off", "snake", "game", "fps"],
         help="Low-res fast screenshot mode for games: snake (320x180), game (480x270), fps/Minecraft/CS (640x360).",
     )
-    parser.add_argument("--resolution", default="", help="Custom screenshot max resolution (e.g. 320x180, 480x270, 640x360).")
+    parser.add_argument("--resolution", default="", help="Custom screenshot max resolution (e.g. 320x180, 480x270, 640x360, 1280x800). Works in and out of Game Mode.")
+    parser.add_argument("--quality", type=int, default=0, help="Custom screenshot JPEG quality (25-95). Works in and out of Game Mode.")
+    parser.add_argument("--no-context", action="store_true", help="Disable prior-response/prompt context (each step sees only current frame & prompt).")
     parser.add_argument("--live", action="store_true", help="Enable live OS mouse/keyboard input (default).")
     parser.add_argument("--dry-run", action="store_true", help="Simulate actions safely without sending real mouse/keyboard input.")
     parser.add_argument("--confirm", action="store_true", help="Prompt before executing mutating or sensitive actions.")
@@ -91,6 +93,8 @@ def args_to_config(args: argparse.Namespace) -> Config:
         "stt_engine": args.stt,
         "overlay_enabled": not args.no_overlay,
     }
+    if args.no_context:
+        kwargs["use_context"] = False
     if args.dry_run:
         kwargs["dry_run"] = True
     elif args.live:
@@ -108,6 +112,8 @@ def args_to_config(args: argparse.Namespace) -> Config:
     parsed_res = parse_resolution(args.resolution)
     if parsed_res is not None:
         kwargs["max_image_width"], kwargs["max_image_height"] = parsed_res
+    if args.quality:
+        kwargs["jpeg_quality"] = max(25, min(95, int(args.quality)))
     if args.provider:
         kwargs["provider"] = args.provider
     if args.model:

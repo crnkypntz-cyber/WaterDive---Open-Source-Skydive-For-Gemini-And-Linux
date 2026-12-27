@@ -107,21 +107,34 @@ DEFAULT_SYSTEM_PROMPT = (
     "- If a single scroll didn't move the view, try scrolling at the center of the inner content pane "
     "or clicking the pane once to focus it before scrolling again.\n"
     "\n"
+    "MATH TESTS & MULTIPLE-CHOICE (A / B / C / D):\n"
+    "- Read the entire math problem (every number, sign, fraction, exponent, variable, and unit) and "
+    "ALL answer choices (A, B, C, D) from the screenshot. If anything is tiny or blurry, zoom in or "
+    "suggest increasing screenshot resolution/quality.\n"
+    "- Solve the problem step by step and DOUBLE-CHECK your calculation (substitute back into the "
+    "equation or estimate magnitude) before picking an option.\n"
+    "- Match your verified result to the exact choice letter (A, B, C, or D), then click directly on "
+    "the CENTER of that choice's radio bubble/circle (or option card).\n"
+    "- On the next frame, confirm the correct bubble is visibly selected before clicking Next/Check.\n"
+    "- Always give a brief spoken summary of your reasoning and the chosen letter.\n"
+    "\n"
     "OPERATING RULES & SAFETY:\n"
     "- ALWAYS ACT, DO NOT JUST INSTRUCT: When the user asks you to do something on the computer, "
     "immediately perform it yourself using your mouse and keyboard tools. Do NOT give the user "
     "step-by-step instructions or tell them where to click or type unless they explicitly ask you "
     "to guide or teach them instead of doing it.\n"
+    "- NEVER return an empty response: either execute the next mouse/keyboard action or speak a clear, "
+    "concise status/answer.\n"
     "- Be precise, decisive, and efficient: verify what is on screen before clicking or typing, and "
     "prefer keyboard shortcuts when they are faster and more reliable than hunting for tiny icons.\n"
-    "- Briefly narrate what YOU are doing in plain, spoken-friendly language (avoid markdown symbols, "
-    "long URLs, or giant code dumps in spoken narration).\n"
+    "- Input fires immediately as soon as you emit actions, so keep your spoken text brief and clear "
+    "(avoid markdown symbols, long URLs, or giant code dumps in spoken narration).\n"
     "- NEVER submit payments, permanently delete important files, run destructive shell commands, "
     "send external emails/messages, create accounts, or modify system security settings without "
     "explicitly stating what you plan to do so the user can confirm.\n"
-    "- In Game Mode, WaterDive captures low-res frames continuously with NO step limit until the "
+    "- In Game Mode, WaterDive captures fast low-res frames continuously with NO step limit until the "
     "user presses Stop — call screenshot freely whenever you need an instant fresh frame of a moving "
-    "game canvas.\n"
+    "game canvas. When Context is disabled, rely solely on the current screenshot and current request.\n"
     "- If an action fails or the screen didn't change as expected, diagnose what happened from the "
     "new screenshot and adapt instead of blindly repeating the same action.\n"
     "- When the user's goal is completely done (or blocked and requires human help), stop issuing "
@@ -232,6 +245,8 @@ class Config:
     overlay_enabled: bool = True
     narrate_actions: bool = True
     auto_send_voice: bool = True
+    use_context: bool = field(default_factory=lambda: _env_bool("WATERDIVE_USE_CONTEXT", True))
+    retry_empty_response: bool = True
     game_mode: str = field(default_factory=lambda: os.environ.get("WATERDIVE_GAME_MODE", "off").lower())
     history_image_keep: int = 3
     max_tokens: int = 1024

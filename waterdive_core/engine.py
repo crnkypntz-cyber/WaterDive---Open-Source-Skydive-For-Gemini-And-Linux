@@ -151,10 +151,11 @@ class WaterDiveEngine:
         in_game_mode = self.config.game_mode != "off"
         unlimited_steps = in_game_mode
         gm_tag = f" game={self.config.game_mode} steps=unlimited" if in_game_mode else ""
+        ctx_tag = "" if self.config.use_context else " context=off"
         self._emit_log(
             f"[START] provider={self.provider.name} model={self.provider.model} "
             f"backend={self.backend.name} mode={mode} speed={self.config.action_speed} "
-            f"res={self.config.max_image_width}x{self.config.max_image_height}{gm_tag}"
+            f"res={self.config.max_image_width}x{self.config.max_image_height} q={self.config.jpeg_quality}{gm_tag}{ctx_tag}"
             + (" voice=direct-audio" if audio_bytes else "")
         )
         self.audit.log(
@@ -168,6 +169,7 @@ class WaterDiveEngine:
                 "confirm": self.config.confirm,
                 "game_mode": self.config.game_mode,
                 "unlimited_steps": unlimited_steps,
+                "use_context": self.config.use_context,
                 "direct_audio": bool(audio_bytes),
             },
         )
@@ -186,6 +188,7 @@ class WaterDiveEngine:
                 turn = self.provider.start_task(prompt, frame)
 
             step_num = 0
+            empty_retries = 0
             while unlimited_steps or step_num < self.config.max_steps:
                 step_num += 1
                 if self._stop_event.is_set():
@@ -193,9 +196,38 @@ class WaterDiveEngine:
                     self.audit.log("task_stopped", {"step": step_num})
                     break
 
-                pending_turn_text = turn.text
+                pending_turn_text = (turn.text or "").strip()
                 if pending_turn_text:
                     final_text = pending_turn_text
+
+                # Guard against false "[DONE] Completed in 1 step(s)." when the model returned
+                # neither spoken text nor any mouse/keyboard action.
+                if not pending_turn_text and not turn.actions:
+                    if self.config.retry_empty_response and empty_retries < 1 and not self._stop_event.is_set():
+                        empty_retries += 1
+                        self._emit_log(f"[RETRY] Step {step_num} returned no output — retrying once with a fresh screenshot…")
+                        self.audit.log("empty_response_retry", {"step": step_num})
+                        frame = self.backend.capture(prefer_jpeg=prefer_jpeg)
+                        if self._stop_event.is_set():
+                            self._emit_log("[STOPPED] Halted by user.")
+                            break
+                        retry_prompt = (
+                            f"{prompt}\n\n"
+                            "(Previous response was empty. Inspect the attached screenshot and either execute "
+                            "the needed mouse/keyboard action immediately or give a brief answer.)"
+                        ).strip()
+                        self.provider.reset()
+                        turn = self.provider.start_task(retry_prompt, frame)
+                        step_num -= 1
+                        continue
+                    warn_msg = "AI returned no text or actions. Try rephrasing, checking the API/model, or enabling a higher resolution."
+                    self._emit_log(f"[WARN] {warn_msg}")
+                    self.audit.log("task_empty", {"steps": step_num})
+                    if self.config.tts_enabled and not self._stop_event.is_set():
+                        self.tts.speak("The AI returned an empty response. Check the WaterDive log.", interrupt=False)
+                    break
+
+                empty_retries = 0
 
                 if turn.done or not turn.actions:
                     if pending_turn_text:
@@ -313,7 +345,12 @@ class WaterDiveEngine:
                     self._emit_log("[STOPPED] Halted by user.")
                     break
                 steer = self._drain_steer()
-                turn = self.provider.continue_task(batch_results, frame, user_steer=steer)
+                if self.config.use_context:
+                    turn = self.provider.continue_task(batch_results, frame, user_steer=steer)
+                else:
+                    fresh_prompt = f"{prompt}\n\nUser update: {steer}".strip() if steer else prompt
+                    self.provider.reset()
+                    turn = self.provider.start_task(fresh_prompt, frame)
 
             return final_text
         except Exception as exc:

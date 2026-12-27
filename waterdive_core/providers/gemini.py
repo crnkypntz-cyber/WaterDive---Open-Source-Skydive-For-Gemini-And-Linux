@@ -106,10 +106,18 @@ def _parse_gemini_call(step: Any, display_w: int, display_h: int) -> Action:
 def _extract_gemini_text(interaction: Any) -> str:
     parts: list[str] = []
     for step in getattr(interaction, "steps", None) or []:
-        if getattr(step, "type", None) == "model_output":
+        stype = getattr(step, "type", None)
+        if stype in {"model_output", "message", "text"}:
             for block in getattr(step, "content", None) or []:
-                if getattr(block, "type", None) == "text" and getattr(block, "text", None):
-                    parts.append(str(block.text).strip())
+                btext = getattr(block, "text", None)
+                if btext and getattr(block, "type", "text") in {"text", "output_text"}:
+                    parts.append(str(btext).strip())
+            if not parts and getattr(step, "text", None):
+                parts.append(str(step.text).strip())
+    if not parts:
+        for out in getattr(interaction, "outputs", None) or []:
+            if getattr(out, "type", None) in {"text", "output_text"} and getattr(out, "text", None):
+                parts.append(str(out.text).strip())
     if not parts and getattr(interaction, "output_text", None):
         parts.append(str(interaction.output_text).strip())
     return "\n".join(p for p in parts if p).strip()
@@ -267,4 +275,8 @@ class GeminiProvider(AIProvider):
         for step in getattr(interaction, "steps", None) or []:
             if getattr(step, "type", None) == "function_call":
                 actions.append(_parse_gemini_call(step, display_w, display_h))
+        if not actions:
+            for out in getattr(interaction, "outputs", None) or []:
+                if getattr(out, "type", None) == "function_call":
+                    actions.append(_parse_gemini_call(out, display_w, display_h))
         return ProviderTurn(text=text, actions=actions, done=(len(actions) == 0))
