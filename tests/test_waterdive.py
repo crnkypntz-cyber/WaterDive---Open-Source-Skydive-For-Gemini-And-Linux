@@ -951,6 +951,81 @@ def test_gemini_dict_responses_and_direct_audio_retry(tmp_path: Path) -> None:
     assert texts and "no text or actions" in texts[0]
 
 
+def test_gemini_31_flash_lite_ollama_thinking_and_wayland_scale() -> None:
+    import os
+    import subprocess
+    from waterdive_core.config import GEMINI_MODELS
+    from waterdive_core.providers.gemini import GeminiProvider, _supports_builtin_computer_use
+    from waterdive_core.providers.ollama import OllamaProvider
+
+    # 1. gemini-3.1-flash-lite is registered and skips built-in computer_use tool.
+    assert "gemini-3.1-flash-lite" in GEMINI_MODELS
+    assert _supports_builtin_computer_use("gemini-3.1-flash-lite") is False
+    assert _supports_builtin_computer_use("gemini-3.5-flash-lite") is True
+
+    prov = GeminiProvider(model="gemini-3.1-flash-lite", system_prompt="sys")
+    assert prov._use_builtin_cu is False
+    assert prov._tools() == []
+
+    # Fake client that rejects built-in tool on first call, then accepts JSON action mode.
+    sent_calls: list[dict] = []
+
+    class _FakeInteractions:
+        def create(self, **kwargs):
+            sent_calls.append(kwargs)
+            if "tools" in kwargs:
+                raise RuntimeError("Error code: 400 - {'error': {'message': 'Computer Use is not enabled for models/custom-lite'}}")
+            return {"id": "ix-fb", "output_text": '{"say": "Clicking B", "actions": [{"kind": "click", "x": 500, "y": 500}], "done": false}'}
+
+    class _FakeClient:
+        interactions = _FakeInteractions()
+
+    prov2 = GeminiProvider(model="custom-lite", system_prompt="sys")
+    prov2._client = _FakeClient()
+    frame = ScreenFrame(data=b"img", mime_type="image/jpeg", display_width=1000, display_height=1000, sent_width=1000, sent_height=1000)
+    t = prov2.start_task("Solve math", frame)
+    assert prov2._use_builtin_cu is False
+    assert len(sent_calls) == 2 and "tools" not in sent_calls[1]
+    assert len(t.actions) == 1 and t.actions[0].kind == "click" and (t.actions[0].x, t.actions[0].y) == (500, 500)
+
+    # 2. Ollama qwen3.5:4b extracts JSON from `thinking` when `content` is empty.
+    ol = OllamaProvider(model="qwen3.5:4b", system_prompt="sys")
+    fake_ollama_resp = {"message": {"content": "", "thinking": '{"say": "Done", "actions": [{"kind": "click", "x": 200, "y": 300}], "done": false}'}}
+    with patch("waterdive_core.providers.ollama._http_json", return_value=fake_ollama_resp):
+        ot = ol.start_task("Click it", frame)
+    assert len(ot.actions) == 1 and (ot.actions[0].x, ot.actions[0].y) == (200, 300)
+
+    # 3. Wayland converts HiDPI capture pixels to logical coords for hyprctl and supports WATERDIVE_YDOTOOL_ABS_MAX.
+    wl = WaylandBackend()
+    wl._hyprctl = "/usr/bin/hyprctl"
+    wl._swaymsg = None
+    wl._dotool = None
+    wl._ydotool = "/usr/bin/ydotool"
+    wl._output_origin = (1920, 0)
+    wl._output_scale = 2.0
+    wl._last_display_w, wl._last_display_h = 2000, 1000
+    cmds: list[list[str]] = []
+    with (
+        patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "sig"}, clear=False),
+        patch("subprocess.run", side_effect=lambda cmd, **kw: cmds.append(cmd) or subprocess.CompletedProcess(cmd, 0)),
+    ):
+        wl._move_abs(1000, 500)
+    assert cmds[0] == ["/usr/bin/hyprctl", "dispatch", "movecursor", "2420", "250"]
+
+    cmds.clear()
+    wl._output_origin = (0, 0)
+    wl._output_scale = 1.0
+    with (
+        patch.dict(os.environ, {"WATERDIVE_YDOTOOL_ABS_MAX": "32767"}, clear=False),
+        patch("subprocess.run", side_effect=lambda cmd, **kw: cmds.append(cmd) or subprocess.CompletedProcess(cmd, 0)),
+    ):
+        wl._hyprctl = None
+        wl._move_abs(1000, 500)
+    assert cmds[0][:4] == ["/usr/bin/ydotool", "mousemove", "--absolute", "-x"]
+    assert cmds[0][4] == "16384" and cmds[0][6] == "16384"
+
+
+
 
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 GEMINI_MODELS: tuple[str, ...] = (
     "gemini-helium",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-4-carbon",
     "gemini-4-neon",
 )
@@ -20,6 +21,7 @@ CLAUDE_MODELS: tuple[str, ...] = (
 )
 
 OLLAMA_MODELS: tuple[str, ...] = (
+    "qwen3.5:4b",
     "qwen3-vl:8b",
     "qwen2.5vl:7b",
     "gemma3:12b",

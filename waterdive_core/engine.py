@@ -145,6 +145,7 @@ class WaterDiveEngine:
         self._stop_event.clear()
         self._drain_steer()
         self.is_running = True
+        self._error_logged = False
         final_text = ""
 
         mode = "DRY-RUN" if self.config.dry_run else ("LIVE+CONFIRM" if self.config.confirm else "LIVE")
@@ -176,8 +177,8 @@ class WaterDiveEngine:
 
         try:
             self._emit_state("thinking")
-            # Gemini Computer Use strictly requires image/png in function_result responses.
-            prefer_jpeg = self.provider.name != "gemini"
+            # Gemini built-in Computer Use strictly requires image/png; JSON-action mode can use faster JPEG.
+            prefer_jpeg = not (self.provider.name == "gemini" and getattr(self.provider, "_use_builtin_cu", True))
             frame = self.backend.capture(prefer_jpeg=prefer_jpeg)
             if self._stop_event.is_set():
                 self._emit_log("[STOPPED] Halted by user.")
@@ -362,6 +363,7 @@ class WaterDiveEngine:
                 self._emit_log("[STOPPED] Halted by user.")
                 return final_text
             err = f"Error: {exc}"
+            self._error_logged = True
             self._emit_log(f"[ERROR] {err}")
             self.audit.log("task_error", {"error": str(exc)})
             if self.config.tts_enabled:

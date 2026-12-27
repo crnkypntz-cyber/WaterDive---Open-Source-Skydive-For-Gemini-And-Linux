@@ -1129,8 +1129,9 @@ class WaterDiveWindow(QWidget):
             try:
                 engine.run(prompt, audio_bytes=audio_bytes, audio_mime=audio_mime)
             except Exception as exc:
-                _log_bridge(f"[ERROR] {exc}")
-                _text_bridge(f"Error: {exc}")
+                if not getattr(engine, "_error_logged", False):
+                    _log_bridge(f"[ERROR] {exc}")
+                    _text_bridge(f"Error: {exc}")
                 _state_bridge("idle")
             finally:
                 if gen == self._task_gen:

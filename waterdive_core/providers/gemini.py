@@ -9,6 +9,19 @@ from typing import Any
 from ..actions import Action, denormalize_coord, parse_key_combo
 from ..backends.base import ActionResult, ScreenFrame
 from .base import AIProvider, ProviderTurn
+from .ollama import _JSON_ACTION_CONTRACT, _format_results_text, _parse_model_turn
+
+# Gemini models that do not have Google's built-in `computer_use` tool enabled
+# automatically run via WaterDive's JSON action contract instead.
+_NON_BUILTIN_CU_MODELS: tuple[str, ...] = (
+    "gemini-3.1-flash-lite",
+    "gemini-2.0-flash",
+)
+
+
+def _supports_builtin_computer_use(model: str) -> bool:
+    low = (model or "").strip().lower()
+    return not any(low.startswith(prefix) for prefix in _NON_BUILTIN_CU_MODELS)
 
 
 def _normalize_safety(raw: Any) -> tuple[str, str]:
@@ -178,6 +191,7 @@ class GeminiProvider(AIProvider):
         self.enable_prompt_injection_detection = enable_prompt_injection_detection
         self._client: Any = None
         self._last_interaction_id: str | None = None
+        self._use_builtin_cu: bool = _supports_builtin_computer_use(model)
 
     def _get_client(self) -> Any:
         if self._client is not None:
@@ -196,6 +210,8 @@ class GeminiProvider(AIProvider):
         return self._client
 
     def _tools(self) -> list[dict[str, Any]]:
+        if not self._use_builtin_cu:
+            return []
         return [
             {
                 "type": "computer_use",
@@ -206,6 +222,26 @@ class GeminiProvider(AIProvider):
 
     def reset(self) -> None:
         self._last_interaction_id = None
+
+    def _build_start_text(self, prompt: str, *, has_audio: bool) -> str:
+        prompt_text = f"{self.system_prompt}\n\n"
+        if not self._use_builtin_cu:
+            prompt_text += f"{_JSON_ACTION_CONTRACT}\n\n"
+        if has_audio:
+            prompt_text += (
+                "The user spoke their request in the attached audio clip. "
+                "Listen carefully and IMMEDIATELY execute the request yourself using mouse and keyboard actions. "
+                "Do not reply with instructions telling the user what to do."
+            )
+            if prompt.strip():
+                prompt_text += f"\nOptional text note: {prompt.strip()}"
+        else:
+            prompt_text += (
+                f"User request: {prompt}\n"
+                "IMMEDIATELY execute this request yourself using mouse and keyboard actions. "
+                "Do not reply with instructions telling the user what to do."
+            )
+        return prompt_text
 
     def start_task(
         self,
@@ -219,39 +255,34 @@ class GeminiProvider(AIProvider):
 
         self.reset()
         client = self._get_client()
-        prompt_text = f"{self.system_prompt}\n\n"
-        if audio_bytes:
-            prompt_text += (
-                "The user spoke their request in the attached audio clip. "
-                "Listen carefully and IMMEDIATELY execute the request yourself using your mouse and keyboard "
-                "computer_use tools. Do not reply with instructions telling the user what to do."
-            )
-            if prompt.strip():
-                prompt_text += f"\nOptional text note: {prompt.strip()}"
-        else:
-            prompt_text += (
-                f"User request: {prompt}\n"
-                "IMMEDIATELY execute this request yourself using your mouse and keyboard computer_use tools. "
-                "Do not reply with instructions telling the user what to do."
-            )
 
-        input_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt_text}]
-        if audio_bytes:
-            input_parts.append(
-                {
-                    "type": "audio",
-                    "data": base64.b64encode(audio_bytes).decode("ascii"),
-                    "mime_type": audio_mime,
-                }
-            )
-        input_parts.append({"type": "image", "data": frame.base64_data, "mime_type": frame.mime_type})
+        def _make_inputs() -> list[dict[str, Any]]:
+            parts: list[dict[str, Any]] = [{"type": "text", "text": self._build_start_text(prompt, has_audio=bool(audio_bytes))}]
+            if audio_bytes:
+                parts.append(
+                    {
+                        "type": "audio",
+                        "data": base64.b64encode(audio_bytes).decode("ascii"),
+                        "mime_type": audio_mime,
+                    }
+                )
+            parts.append({"type": "image", "data": frame.base64_data, "mime_type": frame.mime_type})
+            return parts
 
-        interaction = client.interactions.create(
-            model=self.model,
-            input=input_parts,
-            tools=self._tools(),
-        )
-        return self._process_interaction(interaction, frame.display_width, frame.display_height)
+        create_kwargs: dict[str, Any] = {"model": self.model, "input": _make_inputs()}
+        if self._use_builtin_cu:
+            create_kwargs["tools"] = self._tools()
+
+        try:
+            interaction = client.interactions.create(**create_kwargs)
+        except Exception as exc:
+            if self._use_builtin_cu and "computer use is not enabled" in str(exc).lower():
+                # Automatically fall back to JSON action mode for non-computer-use Gemini models.
+                self._use_builtin_cu = False
+                interaction = client.interactions.create(model=self.model, input=_make_inputs())
+            else:
+                raise
+        return self._process_interaction(interaction, frame)
 
     def continue_task(
         self,
@@ -261,7 +292,18 @@ class GeminiProvider(AIProvider):
         user_steer: str | None = None,
     ) -> ProviderTurn:
         client = self._get_client()
-        payload: list[dict[str, Any]] = []
+        if not self._use_builtin_cu:
+            payload: list[dict[str, Any]] = [
+                {"type": "text", "text": _format_results_text(actions_and_results, user_steer)},
+                {"type": "image", "data": frame.base64_data, "mime_type": frame.mime_type},
+            ]
+            kwargs: dict[str, Any] = {"model": self.model, "input": payload}
+            if self._last_interaction_id:
+                kwargs["previous_interaction_id"] = self._last_interaction_id
+            interaction = client.interactions.create(**kwargs)
+            return self._process_interaction(interaction, frame)
+
+        payload = []
         for idx, (action, result) in enumerate(actions_and_results):
             status_obj: dict[str, Any] = {"ok": result.ok, "message": result.message}
             if result.is_error:
@@ -289,7 +331,7 @@ class GeminiProvider(AIProvider):
         if user_steer:
             payload.append({"type": "text", "text": f"User update while running: {user_steer}"})
 
-        kwargs: dict[str, Any] = {
+        kwargs = {
             "model": self.model,
             "input": payload,
             "tools": self._tools(),
@@ -298,17 +340,27 @@ class GeminiProvider(AIProvider):
             kwargs["previous_interaction_id"] = self._last_interaction_id
 
         interaction = client.interactions.create(**kwargs)
-        return self._process_interaction(interaction, frame.display_width, frame.display_height)
+        return self._process_interaction(interaction, frame)
 
-    def _process_interaction(self, interaction: Any, display_w: int, display_h: int) -> ProviderTurn:
+    def _process_interaction(self, interaction: Any, frame: ScreenFrame | int, display_h: int | None = None) -> ProviderTurn:
         self._last_interaction_id = _field(interaction, "id")
+        if isinstance(frame, ScreenFrame):
+            dw, dh = frame.display_width, frame.display_height
+            frame_obj: ScreenFrame | None = frame
+        else:
+            dw, dh = int(frame), int(display_h or 1080)
+            frame_obj = None
         text = _extract_gemini_text(interaction)
+        if not self._use_builtin_cu:
+            if frame_obj is None:
+                frame_obj = ScreenFrame(data=b"", mime_type="image/png", display_width=dw, display_height=dh, sent_width=dw, sent_height=dh)
+            return _parse_model_turn(text, frame_obj, provider_name=self.name)
         actions: list[Action] = []
         for step in _field(interaction, "steps") or []:
             if _field(step, "type") == "function_call":
-                actions.append(_parse_gemini_call(step, display_w, display_h))
+                actions.append(_parse_gemini_call(step, dw, dh))
         if not actions:
             for out in _field(interaction, "outputs") or []:
                 if _field(out, "type") == "function_call":
-                    actions.append(_parse_gemini_call(out, display_w, display_h))
+                    actions.append(_parse_gemini_call(out, dw, dh))
         return ProviderTurn(text=text, actions=actions, done=(len(actions) == 0))

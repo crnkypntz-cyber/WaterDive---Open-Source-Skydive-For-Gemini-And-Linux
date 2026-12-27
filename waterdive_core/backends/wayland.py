@@ -108,7 +108,7 @@ class WaylandBackend(DisplayBackend):
         return desktop or "wayland"
 
     def _select_wlroots_output(self) -> str | None:
-        """Pick and cache the target monitor output name on Hyprland/Sway."""
+        """Pick and cache the target monitor output name, logical origin, and scale on Hyprland/Sway."""
         if self._output_probed:
             return self._cached_output
         self._output_probed = True
@@ -117,14 +117,21 @@ class WaylandBackend(DisplayBackend):
                 data = json.loads(subprocess.check_output([self._hyprctl, "monitors", "-j"], text=True, timeout=3))
                 if data:
                     idx = min(len(data) - 1, max(0, self.monitor - 1))
-                    self._cached_output = str(data[idx].get("name", "")) or None
+                    mon = data[idx]
+                    self._cached_output = str(mon.get("name", "")) or None
+                    self._output_origin = (int(mon.get("x", 0) or 0), int(mon.get("y", 0) or 0))
+                    self._output_scale = float(mon.get("scale", 1.0) or 1.0)
                     return self._cached_output
             if self._swaymsg and os.environ.get("SWAYSOCK"):
                 data = json.loads(subprocess.check_output([self._swaymsg, "-t", "get_outputs"], text=True, timeout=3))
                 active = [o for o in data if o.get("active")]
                 if active:
                     idx = min(len(active) - 1, max(0, self.monitor - 1))
-                    self._cached_output = str(active[idx].get("name", "")) or None
+                    mon = active[idx]
+                    self._cached_output = str(mon.get("name", "")) or None
+                    rect = mon.get("rect") or {}
+                    self._output_origin = (int(rect.get("x", 0) or 0), int(rect.get("y", 0) or 0))
+                    self._output_scale = float(mon.get("scale", 1.0) or 1.0)
                     return self._cached_output
         except Exception:
             pass
@@ -261,38 +268,70 @@ class WaylandBackend(DisplayBackend):
             )
         subprocess.run([self._ydotool, *args], check=True, timeout=15, env=self._ydotool_env())
 
+    def _to_logical_xy(self, x: int, y: int) -> tuple[int, int]:
+        ox, oy = getattr(self, "_output_origin", (0, 0))
+        scale = float(getattr(self, "_output_scale", 1.0) or 1.0)
+        if scale <= 0.0:
+            scale = 1.0
+        return (int(round(ox + x / scale)), int(round(oy + y / scale)))
+
     def _move_abs(self, x: int, y: int) -> None:
-        ix, iy = int(x), int(y)
-        # On Hyprland, movecursor uses exact logical screen pixels (no uinput scaling mismatch).
+        ix, iy = max(0, int(x)), max(0, int(y))
+        lx, ly = self._to_logical_xy(ix, iy)
+        # 1. Hyprland exact logical compositor move (never snaps to top-left).
         if self._hyprctl and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
             try:
                 subprocess.run(
-                    [self._hyprctl, "dispatch", "movecursor", str(ix), str(iy)],
+                    [self._hyprctl, "dispatch", "movecursor", str(lx), str(ly)],
                     check=True,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=5,
                 )
-                self._last_cursor = (ix, iy)
+                self._last_cursor = (lx, ly)
                 return
             except Exception:
                 pass
-        if self._ydotool:
+        # 2. Sway exact logical compositor move.
+        if self._swaymsg and os.environ.get("SWAYSOCK"):
             try:
-                self._run_ydotool("mousemove", "--absolute", "-x", str(ix), "-y", str(iy))
-                self._last_cursor = (ix, iy)
+                subprocess.run(
+                    [self._swaymsg, "seat", "-", "cursor", "set", str(lx), str(ly)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                self._last_cursor = (lx, ly)
                 return
             except Exception:
-                if not self._dotool:
-                    raise
+                pass
+        # 3. dotool normalized 0.0..1.0 pointer move (avoids ydotool 1.0 --absolute snapping bugs).
         if self._dotool:
-            # dotool's `mouseto` expects normalized 0.0..1.0 coordinates.
             dw = max(1, getattr(self, "_last_display_w", 1920))
             dh = max(1, getattr(self, "_last_display_h", 1080))
             nx = max(0.0, min(1.0, ix / dw))
             ny = max(0.0, min(1.0, iy / dh))
-            subprocess.run([self._dotool], input=f"mouseto {nx:.4f} {ny:.4f}\n", text=True, check=True, timeout=10)
-            self._last_cursor = (ix, iy)
+            try:
+                subprocess.run([self._dotool], input=f"mouseto {nx:.4f} {ny:.4f}\n", text=True, check=True, timeout=10)
+                self._last_cursor = (ix, iy)
+                return
+            except Exception:
+                if not self._ydotool:
+                    raise
+        # 4. ydotool fallback with optional WATERDIVE_YDOTOOL_ABS_MAX scaling (e.g. 32767 or 65535).
+        if self._ydotool:
+            abs_max_raw = os.environ.get("WATERDIVE_YDOTOOL_ABS_MAX", "").strip()
+            if abs_max_raw.isdigit() and int(abs_max_raw) > 0:
+                amax = int(abs_max_raw)
+                dw = max(1, getattr(self, "_last_display_w", 1920))
+                dh = max(1, getattr(self, "_last_display_h", 1080))
+                tx = max(0, min(amax, int(round((ix / dw) * amax))))
+                ty = max(0, min(amax, int(round((iy / dh) * amax))))
+            else:
+                tx, ty = lx, ly
+            self._run_ydotool("mousemove", "--absolute", "-x", str(tx), "-y", str(ty))
+            self._last_cursor = (lx, ly)
             return
         raise RuntimeError("No Wayland pointer driver found. Install `ydotool` (recommended) or `dotool`.")
 

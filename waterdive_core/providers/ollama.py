@@ -325,8 +325,34 @@ class OllamaProvider(_BaseLocalProvider):
             },
         }
         data = _http_json(f"{self.api_base}/api/chat", payload=payload, timeout=self.timeout)
+        if data.get("error"):
+            raise RuntimeError(f"Ollama error: {data['error']}")
         msg = data.get("message") or {}
-        content = str(msg.get("content") or "")
+        content = str(msg.get("content") or "").strip()
+        if not content and msg.get("thinking"):
+            # Thinking models (e.g. qwen3.5:4b) can fill num_predict inside `thinking` when format=json is set.
+            turn_from_think = _parse_model_turn(str(msg["thinking"]), frame, provider_name=self.name)
+            if turn_from_think.actions or turn_from_think.text:
+                self._messages.append({"role": "assistant", "content": str(msg["thinking"])})
+                return turn_from_think
+        if not content:
+            # Retry once with thinking disabled and no strict json schema lock.
+            retry_payload: dict[str, Any] = {
+                "model": self.model,
+                "messages": self._messages,
+                "stream": False,
+                "think": False,
+                "options": {
+                    "num_predict": self.max_tokens,
+                    "temperature": 0.2,
+                },
+            }
+            try:
+                data2 = _http_json(f"{self.api_base}/api/chat", payload=retry_payload, timeout=self.timeout)
+                msg2 = data2.get("message") or {}
+                content = str(msg2.get("content") or msg2.get("thinking") or "").strip()
+            except Exception:
+                pass
         self._messages.append({"role": "assistant", "content": content})
         return _parse_model_turn(content, frame, provider_name=self.name)
 
