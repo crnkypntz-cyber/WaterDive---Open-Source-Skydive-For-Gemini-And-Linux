@@ -593,7 +593,7 @@ class WaterDiveWindow(QWidget):
         if is_on and gm in GAME_MODE_PRESETS:
             w, h, q = GAME_MODE_PRESETS[gm]
             self.speed_cb.setCurrentText("fast")
-            self._append_log(f"[GAME MODE] {gm} ({w}x{h}, q={q}, speed=fast)")
+            self._append_log(f"[GAME MODE] {gm} ({w}x{h}, q={q}, speed=fast, no confirm prompts)")
         else:
             self._append_log(f"[GAME MODE] off ({self.config.max_image_width}x{self.config.max_image_height})")
         self._refresh_status_line()

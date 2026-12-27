@@ -120,7 +120,11 @@ def scale_coord(
 def parse_key_combo(raw: str | list[str]) -> list[str]:
     """Normalize key names/combos like 'ctrl+shift+s' or ['Control', 'c'] into canonical tokens."""
     if isinstance(raw, str):
-        parts = [p.strip() for p in raw.replace("-", "+").split("+") if p.strip()]
+        stripped = raw.strip()
+        if stripped in {"+", "-", " "}:
+            parts = ["space" if stripped == " " else stripped]
+        else:
+            parts = [p.strip() for p in stripped.replace("-", "+").split("+") if p.strip()]
     else:
         parts = [str(p).strip() for p in raw if str(p).strip()]
     aliases = {
@@ -129,13 +133,21 @@ def parse_key_combo(raw: str | list[str]) -> list[str]:
         "meta": "super",
         "win": "super",
         "windows": "super",
+        "super_l": "super",
         "control": "ctrl",
+        "control_l": "ctrl",
+        "control_r": "ctrl",
         "ctl": "ctrl",
+        "alt_l": "alt",
+        "alt_r": "alt",
         "option": "alt",
+        "shift_l": "shift",
+        "shift_r": "shift",
         "esc": "escape",
         "return": "enter",
         "del": "delete",
         "bs": "backspace",
+        "spacebar": "space",
         "pgup": "page_up",
         "pgdn": "page_down",
         "pageup": "page_up",
@@ -144,6 +156,14 @@ def parse_key_combo(raw: str | list[str]) -> list[str]:
         "arrowdown": "down",
         "arrowleft": "left",
         "arrowright": "right",
+        "arrow_up": "up",
+        "arrow_down": "down",
+        "arrow_left": "left",
+        "arrow_right": "right",
+        "up_arrow": "up",
+        "down_arrow": "down",
+        "left_arrow": "left",
+        "right_arrow": "right",
     }
     normalized: list[str] = []
     for p in parts:
@@ -165,22 +185,31 @@ _SENSITIVE_TEXT_HINTS = (
     "curl|sh",
 )
 
-_SENSITIVE_KEY_COMBOS = {
+_CRITICAL_KEY_COMBOS = {
     frozenset({"ctrl", "alt", "delete"}),
     frozenset({"ctrl", "alt", "f1"}),
     frozenset({"ctrl", "alt", "f2"}),
+}
+
+_SENSITIVE_KEY_COMBOS = _CRITICAL_KEY_COMBOS | {
     frozenset({"ctrl", "q"}),
 }
 
 
-def classify_action_safety(action: Action, *, always_confirm_mutating: bool = False) -> tuple[str, str]:
+def classify_action_safety(
+    action: Action,
+    *,
+    always_confirm_mutating: bool = False,
+    game_mode: bool = False,
+) -> tuple[str, str]:
     """Classify an action as allowed, require_confirmation, or blocked.
 
-    Honors any upstream model `safety_decision` first, then applies local Linux guardrails.
+    In `game_mode`, keyboard and mouse inputs execute immediately without asking for
+    confirmation (while still blocking upstream policy blocks and destructive commands).
     """
     if action.safety_decision == "blocked":
         return "blocked", action.safety_reason or "Blocked by model safety policy"
-    if action.safety_decision == "require_confirmation":
+    if action.safety_decision == "require_confirmation" and not game_mode:
         return "require_confirmation", action.safety_reason or "Flagged by model safety policy"
 
     if action.kind in {"screenshot", "cursor_position", "zoom", "wait", "move", "annotate"}:
@@ -194,10 +223,11 @@ def classify_action_safety(action: Action, *, always_confirm_mutating: bool = Fa
 
     if action.kind in {"key", "hotkey"}:
         combo = frozenset(k.lower() for k in action.keys)
-        if combo in _SENSITIVE_KEY_COMBOS:
+        restricted = _CRITICAL_KEY_COMBOS if game_mode else _SENSITIVE_KEY_COMBOS
+        if combo in restricted:
             return "require_confirmation", f"Sensitive shortcut: {'+'.join(action.keys)}"
 
-    if always_confirm_mutating:
+    if always_confirm_mutating and not game_mode:
         return "require_confirmation", f"Confirmation mode active for {action.kind}"
 
     return "allowed", ""

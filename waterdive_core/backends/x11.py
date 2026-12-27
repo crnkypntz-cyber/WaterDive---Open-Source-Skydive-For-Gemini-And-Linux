@@ -217,10 +217,12 @@ class X11Backend(DisplayBackend):
                 if combo:
                     self._run_xdo("key", "--repeat", str(max(1, min(100, action.repeat))), "--delay", "30", combo)
             elif kind == "key_down":
-                for t in action.keys:
+                tokens = action.keys or ([action.text] if action.text else [])
+                for t in tokens:
                     self._run_xdo("keydown", _to_xdotool_key(t))
             elif kind == "key_up":
-                for t in action.keys:
+                tokens = action.keys or ([action.text] if action.text else [])
+                for t in tokens:
                     self._run_xdo("keyup", _to_xdotool_key(t))
             elif kind == "hold_key":
                 tokens = action.keys or ([action.text] if action.text else [])

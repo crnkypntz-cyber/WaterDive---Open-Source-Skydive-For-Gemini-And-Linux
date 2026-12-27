@@ -220,9 +220,11 @@ class WaterDiveEngine:
                     elif action.region is not None:
                         self._emit_annotate(action)
 
+                    in_game_mode = self.config.game_mode != "off"
                     decision, reason = classify_action_safety(
                         action,
-                        always_confirm_mutating=(not self.config.dry_run and self.config.confirm),
+                        always_confirm_mutating=(not self.config.dry_run and self.config.confirm and not in_game_mode),
+                        game_mode=in_game_mode,
                     )
                     if decision == "blocked":
                         res = ActionResult(ok=False, message=f"Blocked: {reason}", is_error=True)

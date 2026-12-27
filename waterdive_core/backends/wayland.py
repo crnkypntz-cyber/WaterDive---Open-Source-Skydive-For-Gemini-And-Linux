@@ -330,35 +330,55 @@ class WaylandBackend(DisplayBackend):
                         self._run_ydotool("click", _YDOTOOL_BTN["left"])
                         time.sleep(0.03)
                 if action.text:
+                    typed = False
                     if self._wtype:
-                        subprocess.run([self._wtype, "--", action.text], check=True, timeout=15)
-                    elif self._ydotool:
                         try:
-                            self._run_ydotool("type", "--key-delay", "10", "--", action.text)
+                            subprocess.run([self._wtype, "--", action.text], check=True, timeout=15)
+                            typed = True
                         except subprocess.CalledProcessError:
-                            self._run_ydotool("type", "--", action.text)
-                    elif self._dotool:
-                        subprocess.run([self._dotool], input=f"type {action.text}\n", text=True, check=True, timeout=15)
-                    else:
-                        raise RuntimeError("Install `wtype` or `ydotool` to type on Wayland.")
+                            if not (self._ydotool or self._dotool):
+                                raise
+                    if not typed:
+                        if self._ydotool:
+                            try:
+                                self._run_ydotool("type", "--key-delay", "10", "--", action.text)
+                            except subprocess.CalledProcessError:
+                                self._run_ydotool("type", "--", action.text)
+                        elif self._dotool:
+                            subprocess.run([self._dotool], input=f"type {action.text}\n", text=True, check=True, timeout=15)
+                        else:
+                            raise RuntimeError("Install `wtype` or `ydotool` to type on Wayland.")
                 if action.press_enter:
+                    sent_enter = False
                     if self._wtype:
-                        self._send_key_combo_wtype(["enter"])
-                    else:
+                        try:
+                            self._send_key_combo_wtype(["enter"])
+                            sent_enter = True
+                        except subprocess.CalledProcessError:
+                            if not self._ydotool:
+                                raise
+                    if not sent_enter:
                         self._send_key_combo_ydotool(["enter"])
             elif kind in {"key", "hotkey"}:
                 tokens = action.keys or ([action.text] if action.text else [])
                 for _ in range(max(1, min(100, action.repeat))):
+                    sent_key = False
                     if self._wtype:
-                        self._send_key_combo_wtype(tokens)
-                    else:
+                        try:
+                            self._send_key_combo_wtype(tokens)
+                            sent_key = True
+                        except subprocess.CalledProcessError:
+                            if not self._ydotool:
+                                raise
+                    if not sent_key:
                         self._send_key_combo_ydotool(tokens)
             elif kind == "hold_key":
                 tokens = action.keys or ([action.text] if action.text else [])
                 self._send_key_combo_ydotool(tokens, hold_seconds=max(0.05, min(30.0, float(action.seconds))))
             elif kind in {"key_down", "key_up"}:
+                tokens = action.keys or ([action.text] if action.text else [])
                 suffix = ":1" if kind == "key_down" else ":0"
-                codes = [f"{_EVDEV_CODES[k.lower()]}{suffix}" for k in action.keys if k.lower() in _EVDEV_CODES]
+                codes = [f"{_EVDEV_CODES[k.lower()]}{suffix}" for k in tokens if k.lower() in _EVDEV_CODES]
                 if codes:
                     self._run_ydotool("key", *codes)
             else:

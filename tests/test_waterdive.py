@@ -469,6 +469,50 @@ def test_engine_uses_png_for_gemini_computer_use(tmp_path: Path) -> None:
     assert seen_mimes and all(m == "image/png" for m in seen_mimes)
 
 
+def test_game_mode_skips_confirm_and_input_bugfixes(tmp_path: Path) -> None:
+    import subprocess
+
+    # Key parsing fixes for +/- and game keys
+    assert parse_key_combo("-") == ["-"]
+    assert parse_key_combo("+") == ["+"]
+    assert parse_key_combo("arrow_up") == ["up"]
+    assert parse_key_combo("left_arrow") == ["left"]
+    assert parse_key_combo("spacebar") == ["space"]
+
+    # Game Mode skips confirmation prompts for normal keyboard/mouse & ctrl+q,
+    # while still blocking destructive shell commands & ctrl+alt+delete.
+    key_w = Action(kind="key", keys=["w"])
+    assert classify_action_safety(key_w, always_confirm_mutating=True, game_mode=False)[0] == "require_confirmation"
+    assert classify_action_safety(key_w, always_confirm_mutating=True, game_mode=True)[0] == "allowed"
+    assert classify_action_safety(Action(kind="hotkey", keys=["ctrl", "q"]), game_mode=True)[0] == "allowed"
+    assert classify_action_safety(Action(kind="hotkey", keys=["ctrl", "alt", "delete"]), game_mode=True)[0] == "require_confirmation"
+    assert classify_action_safety(Action(kind="type", text="rm -rf /"), game_mode=True)[0] == "require_confirmation"
+
+    # Wayland automatically falls back from wtype to ydotool on CalledProcessError.
+    wl = WaylandBackend()
+    wl._ydotool = "/usr/bin/ydotool"
+    wl._wtype = "/usr/bin/wtype"
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "/usr/bin/wtype":
+            raise subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    with patch("subprocess.run", side_effect=fake_run):
+        res = wl.execute(Action(kind="key", keys=["space"]), dry_run=False)
+        assert res.ok
+        assert any(c[0] == "/usr/bin/ydotool" and "57:1" in c for c in calls)
+
+    # key_down reads action.text fallback when action.keys is empty.
+    with patch("subprocess.run") as mock_run:
+        res = wl.execute(Action(kind="key_down", text="w"), dry_run=False)
+        assert res.ok
+        assert mock_run.call_args_list[0].args[0] == ["/usr/bin/ydotool", "key", "17:1"]
+
+
 def test_cli_check_and_mock_run(capsys) -> None:
     rc = waterdive.main(["--check", "--backend", "mock"])
     assert rc == 0
