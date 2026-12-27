@@ -117,11 +117,8 @@ class WaterDiveEngine:
         return " | ".join(items) if items else None
 
     def _wait_interruptible(self, seconds: float) -> None:
-        deadline = time.monotonic() + max(0.0, seconds)
-        while time.monotonic() < deadline:
-            if self._stop_event.is_set():
-                return
-            time.sleep(0.04)
+        if seconds > 0.0 and not self._stop_event.is_set():
+            self._stop_event.wait(timeout=seconds)
 
     def _confirm_action(self, action: Action, reason: str) -> bool:
         if self._confirm_callback is not None:
@@ -196,27 +193,27 @@ class WaterDiveEngine:
                     self.audit.log("task_stopped", {"step": step_num})
                     break
 
-                if turn.text:
-                    final_text = turn.text
-                    self._emit_text(turn.text)
-                    self._emit_log(f"[AI] {turn.text}")
-                    self.audit.log("assistant_text", {"step": step_num, "text": turn.text})
-                    if self.config.tts_enabled and not self._stop_event.is_set():
-                        self.tts.speak(turn.text, interrupt=False)
-
-                if self._stop_event.is_set():
-                    self._emit_log("[STOPPED] Halted by user.")
-                    self.audit.log("task_stopped", {"step": step_num})
-                    break
+                pending_turn_text = turn.text
+                if pending_turn_text:
+                    final_text = pending_turn_text
 
                 if turn.done or not turn.actions:
+                    if pending_turn_text:
+                        self._emit_text(pending_turn_text)
+                        self._emit_log(f"[AI] {pending_turn_text}")
+                        self.audit.log("assistant_text", {"step": step_num, "text": pending_turn_text})
+                        if self.config.tts_enabled and not self._stop_event.is_set():
+                            self.tts.speak(pending_turn_text, interrupt=False)
                     self._emit_log(f"[DONE] Completed in {step_num} step(s).")
                     self.audit.log("task_done", {"steps": step_num, "final_text": final_text})
                     break
 
+                # Fire mouse/keyboard inputs immediately upon receiving model output
+                # before writing text logs, audit JSONL, or queuing TTS.
                 self._emit_state("acting")
                 batch_results: list[tuple[Action, ActionResult]] = []
                 batch_halted = False
+                announced_text = False
 
                 for action in turn.actions:
                     if self._stop_event.is_set():
@@ -261,12 +258,20 @@ class WaterDiveEngine:
                         batch_halted = True
                         break
 
-                    if self.config.tts_enabled and self.config.narrate_actions and not turn.text and not self._stop_event.is_set():
+                    res = self.backend.execute(action, dry_run=self.config.dry_run, stop_event=self._stop_event)
+
+                    if not announced_text and pending_turn_text:
+                        announced_text = True
+                        self._emit_text(pending_turn_text)
+                        self._emit_log(f"[AI] {pending_turn_text}")
+                        self.audit.log("assistant_text", {"step": step_num, "text": pending_turn_text})
+                        if self.config.tts_enabled and not self._stop_event.is_set():
+                            self.tts.speak(pending_turn_text, interrupt=False)
+                    elif self.config.tts_enabled and self.config.narrate_actions and not pending_turn_text and not self._stop_event.is_set():
                         spoken = action.spoken_summary()
                         if spoken:
                             self.tts.speak(spoken, interrupt=False)
 
-                    res = self.backend.execute(action, dry_run=self.config.dry_run, stop_event=self._stop_event)
                     tag = "OK" if res.ok else "ERR"
                     self._emit_log(f"[STEP {step_num}:{tag}] {res.message}")
                     self.audit.log(
@@ -281,6 +286,13 @@ class WaterDiveEngine:
                         batch_halted = True
                     elif action.kind != "screenshot":
                         self._wait_interruptible(self.config.step_delay_seconds)
+
+                if not announced_text and pending_turn_text and not self._stop_event.is_set():
+                    self._emit_text(pending_turn_text)
+                    self._emit_log(f"[AI] {pending_turn_text}")
+                    self.audit.log("assistant_text", {"step": step_num, "text": pending_turn_text})
+                    if self.config.tts_enabled:
+                        self.tts.speak(pending_turn_text, interrupt=False)
 
                 if self._stop_event.is_set():
                     self._emit_log("[STOPPED] Halted by user.")

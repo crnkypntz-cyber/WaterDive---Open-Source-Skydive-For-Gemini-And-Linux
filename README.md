@@ -416,7 +416,9 @@ The default tap-to-speak hotkey is **`Right Alt`** (`right_alt` / Linux evdev `K
 - **`Safe` / `LIVE`** button to toggle real mouse & keyboard control.
 - **`Speak` / `Muted`** toggle for spoken AI output.
 - **`Go` / `Stop`** (`Esc×2` also triggers emergency stop immediately — cancels pending STT, stops TTS/recorder, clears overlay, and ignores late callbacks).
-- **`▴` Drawer:** Expands upward with Provider (`gemini`, `claude`, `ollama`, `local`, `mock`), Model, **Local URL** (shown for `ollama` / `local`), Backend, Speed, Monitor, Max steps, TTS, STT (`auto`, `direct`, `gemini`, `local`, `faster-whisper`, `off`), **STT URL** (shown for `local`), Tap key, Dry-run, Confirm actions, On-screen overlay, Game mode (`off`, `snake`, `game`, `fps` — unlimited steps & ultra-fast capture), Clear marks, and live logs.
+- **`Settings ▴` Panel:** Expands upward with two clean tabs:
+  - **Settings:** Beginner-friendly grouped toggles (*Safe preview mode*, *Ask me before sensitive actions*, *Show on-screen click & scroll highlights*, *Narrate each click & key out loud*, *Speak AI replies out loud*, *Auto-send voice right after speaking*), **AI Service** (Provider, Model, Local URL), **Speed & Screen** (Speed, Game Mode, Backend, Monitor, Max Steps), and **Voice & Microphone** (Reply Voice, Mic STT, STT Server URL, Tap Key).
+  - **Activity Log:** Live action/scroll log with `Clear Log` button and status footer.
 
 ---
 

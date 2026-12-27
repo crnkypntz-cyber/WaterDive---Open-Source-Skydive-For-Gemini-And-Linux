@@ -248,6 +248,7 @@ class WaylandBackend(DisplayBackend):
             subprocess.run([self._dotool], input=f"mouseto {x} {y}\n", text=True, check=True, timeout=10)
         else:
             raise RuntimeError("No Wayland pointer driver found. Install `ydotool` (recommended) or `dotool`.")
+        self._last_cursor = (x, y)
 
     def _send_key_combo_ydotool(self, keys: list[str], *, hold_seconds: float = 0.0) -> None:
         codes = [_EVDEV_CODES.get(k.lower()) for k in keys]
@@ -307,7 +308,7 @@ class WaylandBackend(DisplayBackend):
                 def _do_click() -> None:
                     if self._ydotool:
                         code = _YDOTOOL_BTN[btn_key]
-                        self._run_ydotool("click", "--repeat", str(repeat), "--next-delay", "60", code)
+                        self._run_ydotool("click", "--repeat", str(repeat), "--next-delay", "30", code)
                     elif self._dotool:
                         cmd = "\n".join(f"click {btn_key}" for _ in range(repeat)) + "\n"
                         subprocess.run([self._dotool], input=cmd, text=True, check=True, timeout=10)
@@ -328,13 +329,13 @@ class WaylandBackend(DisplayBackend):
                 ey = action.end_y if action.end_y is not None else sy
                 def _do_drag() -> None:
                     self._move_abs(sx, sy)
-                    time.sleep(0.03)
+                    time.sleep(0.02)
                     self._run_ydotool("click", "0x40")
-                    time.sleep(0.06)
+                    time.sleep(0.03)
                     self._move_abs((sx + ex) // 2, (sy + ey) // 2)
-                    time.sleep(0.04)
+                    time.sleep(0.025)
                     self._move_abs(ex, ey)
-                    time.sleep(0.04)
+                    time.sleep(0.025)
                     self._run_ydotool("click", "0x80")
                 self._with_modifiers(action.modifiers, _do_drag)
                 self._last_cursor = (ex, ey)
@@ -343,14 +344,20 @@ class WaylandBackend(DisplayBackend):
                     self._move_abs(action.x, action.y)
                 amt = max(1, min(30, int(action.amount or 3)))
                 d = (action.direction or "down").lower()
-                if d == "up":
-                    self._run_ydotool("mousemove", "--wheel", "-x", "0", "-y", str(amt))
-                elif d == "down":
-                    self._run_ydotool("mousemove", "--wheel", "-x", "0", "-y", str(-amt))
-                elif d == "left":
-                    self._run_ydotool("mousemove", "--wheel", "-x", str(-amt), "-y", "0")
+                if self._ydotool:
+                    if d == "up":
+                        self._run_ydotool("mousemove", "--wheel", "-x", "0", "-y", str(amt))
+                    elif d == "down":
+                        self._run_ydotool("mousemove", "--wheel", "-x", "0", "-y", str(-amt))
+                    elif d == "left":
+                        self._run_ydotool("mousemove", "--wheel", "-x", str(-amt), "-y", "0")
+                    else:
+                        self._run_ydotool("mousemove", "--wheel", "-x", str(amt), "-y", "0")
+                elif self._dotool:
+                    wheel_cmd = f"wheel {amt}\n" if d == "up" else (f"wheel {-amt}\n" if d == "down" else (f"hwheel {-amt}\n" if d == "left" else f"hwheel {amt}\n"))
+                    subprocess.run([self._dotool], input=wheel_cmd, text=True, check=True, timeout=10)
                 else:
-                    self._run_ydotool("mousemove", "--wheel", "-x", str(amt), "-y", "0")
+                    raise RuntimeError("No Wayland scroll driver found. Install `ydotool` or `dotool`.")
             elif kind == "type":
                 if action.x is not None and action.y is not None:
                     self._move_abs(action.x, action.y)

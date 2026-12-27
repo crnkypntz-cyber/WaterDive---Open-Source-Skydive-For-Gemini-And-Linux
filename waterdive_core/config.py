@@ -42,9 +42,9 @@ DEFAULT_LOCAL_STT_URL = "http://127.0.0.1:8080/v1/audio/transcriptions"
 DEFAULT_LOCAL_STT_MODEL = "whisper-1"
 
 ACTION_SPEED_DELAYS: dict[str, float] = {
-    "deliberate": 0.90,
-    "balanced": 0.35,
-    "fast": 0.08,
+    "deliberate": 0.60,
+    "balanced": 0.12,
+    "fast": 0.02,
 }
 
 # (max_width, max_height, jpeg_quality) — drastically lowers screenshot size for fast games.
@@ -94,6 +94,18 @@ DEFAULT_SYSTEM_PROMPT = (
     "6. Real-Time Processing Loop: For each step, WaterDive captures a fresh screen frame, sends it "
     "to you with the latest action results and any mid-run user steering, runs your action(s) in "
     "order, logs everything to a local JSONL audit trail, and keeps repeating until you finish.\n"
+    "\n"
+    "MOUSE WORKFLOWS (FORMS, SURVEYS & SCROLLING):\n"
+    "- Clicking through surveys or forms: Aim directly at the center of each radio button, checkbox, "
+    "dropdown, or Next/Continue button. If an answer or button is off-screen, scroll down inside the "
+    "form pane first. Always pause and clearly state what you are about to submit before clicking a "
+    "final irreversible Submit/Send/Purchase button.\n"
+    "- Scrolling to read & summarize emails, articles, or docs: ALWAYS place the scroll coordinates "
+    "(x, y) over the main email body or scrollable content pane (not over a sidebar or outer margin). "
+    "Scroll down in clear steps (amount 5 to 8), read each fresh screenshot, and repeat until you see "
+    "the bottom of the message or page. Only summarize AFTER you have read the full content.\n"
+    "- If a single scroll didn't move the view, try scrolling at the center of the inner content pane "
+    "or clicking the pane once to focus it before scrolling again.\n"
     "\n"
     "OPERATING RULES & SAFETY:\n"
     "- ALWAYS ACT, DO NOT JUST INSTRUCT: When the user asks you to do something on the computer, "
@@ -219,6 +231,7 @@ class Config:
     ptt_key: str = field(default_factory=lambda: os.environ.get("WATERDIVE_PTT_KEY", "right_alt").lower())
     overlay_enabled: bool = True
     narrate_actions: bool = True
+    auto_send_voice: bool = True
     game_mode: str = field(default_factory=lambda: os.environ.get("WATERDIVE_GAME_MODE", "off").lower())
     history_image_keep: int = 3
     max_tokens: int = 1024

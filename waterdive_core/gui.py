@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -23,6 +25,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -155,7 +158,44 @@ QPlainTextEdit {
 }
 QCheckBox {
     color: #dbe7fb;
+    font-size: 12px;
+    spacing: 6px;
+}
+QGroupBox {
+    color: #93c5fd;
     font-size: 11px;
+    font-weight: 700;
+    border: 1px solid rgba(110, 155, 235, 55);
+    border-radius: 10px;
+    margin-top: 8px;
+    padding: 8px 10px 8px 10px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 5px;
+}
+QTabWidget::pane {
+    border: 1px solid rgba(90, 130, 200, 60);
+    border-radius: 10px;
+    background-color: rgba(12, 16, 26, 200);
+    padding: 4px;
+}
+QTabBar::tab {
+    background-color: rgba(255, 255, 255, 14);
+    color: #b7c8e6;
+    border: 1px solid rgba(110, 155, 235, 40);
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 5px 14px;
+    margin-right: 4px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QTabBar::tab:selected {
+    background-color: rgba(37, 99, 235, 180);
+    color: #ffffff;
+    border-color: rgba(147, 197, 253, 140);
 }
 QProgressBar {
     background-color: rgba(255, 255, 255, 18);
@@ -374,9 +414,8 @@ class WaterDiveWindow(QWidget):
         self.stop_btn.clicked.connect(self._on_stop)
         pill_row.addWidget(self.stop_btn)
 
-        self.drawer_btn = QPushButton("▴", self.pill)
-        self.drawer_btn.setFixedWidth(28)
-        self.drawer_btn.setToolTip("Expand settings & log drawer upward")
+        self.drawer_btn = QPushButton("Settings ▴", self.pill)
+        self.drawer_btn.setToolTip("Open easy Settings & Activity Log")
         self.drawer_btn.clicked.connect(self._on_toggle_drawer)
         pill_row.addWidget(self.drawer_btn)
 
@@ -404,33 +443,81 @@ class WaterDiveWindow(QWidget):
         c_row.addWidget(deny_btn)
         self.confirm_bar.hide()
 
-        # ---- Expandable Control Drawer (sits above pill so it opens upward) ----
+        # ---- Expandable Settings & Log Panel (sits above pill so it opens upward) ----
         self.drawer = QWidget(self)
         self.drawer.setObjectName("DrawerFrame")
         d_lay = QVBoxLayout(self.drawer)
         d_lay.setContentsMargins(12, 10, 12, 10)
         d_lay.setSpacing(8)
 
+        self.tabs = QTabWidget(self.drawer)
+
+        # Tab 1: Beginner-friendly Settings
+        settings_tab = QWidget()
+        s_lay = QVBoxLayout(settings_tab)
+        s_lay.setContentsMargins(8, 8, 8, 8)
+        s_lay.setSpacing(8)
+
+        # Group 1: Safety & Controls (easy toggles)
+        safety_box = QGroupBox("Safety && Controls")
+        sg = QGridLayout(safety_box)
+        sg.setHorizontalSpacing(14)
+        sg.setVerticalSpacing(6)
+
+        self.dry_run_cb = QCheckBox("Safe preview mode (no mouse or keyboard input)")
+        self.dry_run_cb.setToolTip("When checked, WaterDive only shows what it would do without moving your mouse or typing.")
+        self.dry_run_cb.setChecked(self.config.dry_run)
+        self.dry_run_cb.toggled.connect(self._sync_live_button)
+        sg.addWidget(self.dry_run_cb, 0, 0)
+
+        self.confirm_cb = QCheckBox("Ask me before sensitive actions")
+        self.confirm_cb.setToolTip("Pauses for Allow / Deny before risky clicks, deletions, or commands (auto-skipped in Game Mode).")
+        self.confirm_cb.setChecked(self.config.confirm)
+        sg.addWidget(self.confirm_cb, 0, 1)
+
+        self.overlay_cb = QCheckBox("Show on-screen click & scroll highlights")
+        self.overlay_cb.setToolTip("Draws a pulsing ring where WaterDive clicks or scrolls.")
+        self.overlay_cb.setChecked(self.config.overlay_enabled)
+        sg.addWidget(self.overlay_cb, 1, 0)
+
+        self.narrate_cb = QCheckBox("Narrate each click & key out loud")
+        self.narrate_cb.setToolTip("Speaks a short action cue when the AI clicks, scrolls, or presses a key.")
+        self.narrate_cb.setChecked(self.config.narrate_actions)
+        sg.addWidget(self.narrate_cb, 1, 1)
+
+        self.speak_cb = QCheckBox("Speak AI replies out loud")
+        self.speak_cb.setToolTip("Reads WaterDive's answers and summaries aloud using text-to-speech.")
+        self.speak_cb.setChecked(self.config.tts_enabled)
+        self.speak_cb.toggled.connect(self._on_speak_checkbox_toggled)
+        sg.addWidget(self.speak_cb, 2, 0)
+
+        self.auto_send_voice_cb = QCheckBox("Auto-send voice right after speaking")
+        self.auto_send_voice_cb.setToolTip("Turn off to review or edit your transcribed speech in the text box before pressing Go.")
+        self.auto_send_voice_cb.setChecked(self.config.auto_send_voice)
+        sg.addWidget(self.auto_send_voice_cb, 2, 1)
+
+        s_lay.addWidget(safety_box)
+
+        # Group 2: AI Service & Model
+        ai_box = QGroupBox("AI Service")
+        ai_lay = QVBoxLayout(ai_box)
+        ai_lay.setSpacing(6)
         row1 = QHBoxLayout()
-        row1.addWidget(QLabel("Provider:"))
+        row1.addWidget(QLabel("Service:"))
         self.provider_cb = QComboBox()
         self.provider_cb.addItems(["gemini", "claude", "ollama", "local", "mock"])
         self.provider_cb.setCurrentText(self.config.provider)
+        self.provider_cb.setToolTip("Choose Gemini, Claude, Ollama (local), any OpenAI-compatible Local URL, or Mock test mode.")
         self.provider_cb.currentTextChanged.connect(self._on_provider_changed)
         row1.addWidget(self.provider_cb)
 
         row1.addWidget(QLabel("Model:"))
         self.model_cb = QComboBox()
         self.model_cb.setEditable(True)
+        self.model_cb.setToolTip("Pick a preset model or type any custom model ID.")
         self._populate_models(self.config.provider, self.config.model)
         row1.addWidget(self.model_cb, 1)
-
-        row1.addWidget(QLabel("Backend:"))
-        self.backend_cb = QComboBox()
-        self.backend_cb.addItems(["auto", "wayland", "x11", "mock"])
-        self.backend_cb.setCurrentText(self.config.display_backend)
-        row1.addWidget(self.backend_cb)
-        d_lay.addLayout(row1)
+        ai_lay.addLayout(row1)
 
         url_row = QHBoxLayout()
         self.url_label = QLabel("Local URL:")
@@ -442,14 +529,32 @@ class WaterDiveWindow(QWidget):
         is_local = self.config.provider in {"ollama", "local"}
         self.url_label.setVisible(is_local)
         self.base_url_edit.setVisible(is_local)
-        d_lay.addLayout(url_row)
+        ai_lay.addLayout(url_row)
+        s_lay.addWidget(ai_box)
 
-        row2 = QHBoxLayout()
+        # Group 3: Speed, Screen & Game Mode
+        disp_box = QGroupBox("Speed && Screen")
+        row2 = QHBoxLayout(disp_box)
         row2.addWidget(QLabel("Speed:"))
         self.speed_cb = QComboBox()
-        self.speed_cb.addItems(["deliberate", "balanced", "fast"])
+        self.speed_cb.addItems(["fast", "balanced", "deliberate"])
         self.speed_cb.setCurrentText(self.config.action_speed)
+        self.speed_cb.setToolTip("fast = instant response (best for games & scrolling), balanced = smooth, deliberate = slower.")
         row2.addWidget(self.speed_cb)
+
+        row2.addWidget(QLabel("Game Mode:"))
+        self.game_cb = QComboBox()
+        self.game_cb.addItems(["off", "snake", "game", "fps"])
+        self.game_cb.setCurrentText(self.config.game_mode)
+        self.game_cb.setToolTip("off = full crisp screen (1280×800). Game modes use low-res fast capture + unlimited steps + no confirm popups.")
+        self.game_cb.currentTextChanged.connect(self._on_game_mode_changed)
+        row2.addWidget(self.game_cb)
+
+        row2.addWidget(QLabel("Backend:"))
+        self.backend_cb = QComboBox()
+        self.backend_cb.addItems(["auto", "wayland", "x11", "mock"])
+        self.backend_cb.setCurrentText(self.config.display_backend)
+        row2.addWidget(self.backend_cb)
 
         row2.addWidget(QLabel("Monitor:"))
         self.monitor_sb = QSpinBox()
@@ -457,36 +562,44 @@ class WaterDiveWindow(QWidget):
         self.monitor_sb.setValue(self.config.monitor)
         row2.addWidget(self.monitor_sb)
 
-        row2.addWidget(QLabel("Max steps:"))
+        row2.addWidget(QLabel("Max Steps:"))
         self.steps_sb = QSpinBox()
         self.steps_sb.setRange(1, 100)
         self.steps_sb.setValue(self.config.max_steps)
+        self.steps_sb.setToolTip("Limit on AI turns per task (ignored / unlimited when Game Mode is on).")
         row2.addWidget(self.steps_sb)
+        s_lay.addWidget(disp_box)
 
-        row2.addWidget(QLabel("TTS:"))
+        # Group 4: Voice & Microphone
+        voice_box = QGroupBox("Voice && Microphone")
+        v_lay = QVBoxLayout(voice_box)
+        v_lay.setSpacing(6)
+        v_row = QHBoxLayout()
+        v_row.addWidget(QLabel("Reply Voice:"))
         self.tts_cb = QComboBox()
         self.tts_cb.addItems(["auto", "piper", "espeak-ng", "spd-say", "festival", "gemini", "off"])
         self.tts_cb.setCurrentText(self.config.tts_engine)
         self.tts_cb.currentTextChanged.connect(self._on_tts_engine_changed)
-        row2.addWidget(self.tts_cb)
+        v_row.addWidget(self.tts_cb)
 
-        row2.addWidget(QLabel("STT:"))
+        v_row.addWidget(QLabel("Mic STT:"))
         self.stt_cb = QComboBox()
         self.stt_cb.addItems(["auto", "direct", "gemini", "local", "faster-whisper", "off"])
         self.stt_cb.setCurrentText(self.config.stt_engine)
+        self.stt_cb.setToolTip("direct sends mic audio straight to Gemini; local sends audio to your STT Server URL.")
         self.stt_cb.currentTextChanged.connect(self._on_stt_engine_changed)
-        row2.addWidget(self.stt_cb)
+        v_row.addWidget(self.stt_cb)
 
-        row2.addWidget(QLabel("Tap key:"))
+        v_row.addWidget(QLabel("Tap Key:"))
         self.ptt_cb = QComboBox()
         self.ptt_cb.addItems(["right_alt", "left_alt", "right_ctrl", "f8", "f9", "f10", "f12", "scroll_lock", "pause", "insert", "off"])
         self.ptt_cb.setCurrentText(self._ptt_key)
         self.ptt_cb.currentTextChanged.connect(self._on_ptt_key_changed)
-        row2.addWidget(self.ptt_cb)
-        d_lay.addLayout(row2)
+        v_row.addWidget(self.ptt_cb)
+        v_lay.addLayout(v_row)
 
         stt_url_row = QHBoxLayout()
-        self.stt_url_label = QLabel("STT URL:")
+        self.stt_url_label = QLabel("STT Server URL:")
         stt_url_row.addWidget(self.stt_url_label)
         self.stt_url_edit = QLineEdit()
         self.stt_url_edit.setPlaceholderText("http://127.0.0.1:8080/v1/audio/transcriptions (whisper.cpp / Speaches / LocalAI)")
@@ -496,40 +609,38 @@ class WaterDiveWindow(QWidget):
         is_local_stt = self.config.stt_engine == "local"
         self.stt_url_label.setVisible(is_local_stt)
         self.stt_url_edit.setVisible(is_local_stt)
-        d_lay.addLayout(stt_url_row)
+        v_lay.addLayout(stt_url_row)
+        s_lay.addWidget(voice_box)
 
-        row3 = QHBoxLayout()
-        self.dry_run_cb = QCheckBox("Dry-run (safe, no OS input)")
-        self.dry_run_cb.setChecked(self.config.dry_run)
-        self.dry_run_cb.toggled.connect(self._sync_live_button)
-        row3.addWidget(self.dry_run_cb)
-
-        self.confirm_cb = QCheckBox("Confirm actions")
-        self.confirm_cb.setChecked(self.config.confirm)
-        row3.addWidget(self.confirm_cb)
-
-        self.overlay_cb = QCheckBox("On-screen overlay")
-        self.overlay_cb.setChecked(self.config.overlay_enabled)
-        row3.addWidget(self.overlay_cb)
-
-        row3.addWidget(QLabel("Game:"))
-        self.game_cb = QComboBox()
-        self.game_cb.addItems(["off", "snake", "game", "fps"])
-        self.game_cb.setCurrentText(self.config.game_mode)
-        self.game_cb.setToolTip("off=1280x800, snake=320x180, game=480x270, fps (Minecraft/CS)=640x360")
-        self.game_cb.currentTextChanged.connect(self._on_game_mode_changed)
-        row3.addWidget(self.game_cb)
-
-        clear_marks_btn = QPushButton("Clear marks")
+        quick_row = QHBoxLayout()
+        tip_lbl = QLabel("Tip: Ask things like \"click through this survey\" or \"scroll down and summarize this email\".")
+        tip_lbl.setObjectName("MutedLabel")
+        quick_row.addWidget(tip_lbl, 1)
+        clear_marks_btn = QPushButton("Clear Highlights")
         clear_marks_btn.clicked.connect(self.overlay.clear_marks)
-        row3.addWidget(clear_marks_btn)
-        row3.addStretch(1)
-        d_lay.addLayout(row3)
+        quick_row.addWidget(clear_marks_btn)
+        s_lay.addLayout(quick_row)
 
-        self.log_view = QPlainTextEdit(self.drawer)
+        self.tabs.addTab(settings_tab, "Settings")
+
+        # Tab 2: Live Activity Log
+        log_tab = QWidget()
+        l_lay = QVBoxLayout(log_tab)
+        l_lay.setContentsMargins(8, 8, 8, 8)
+        l_lay.setSpacing(6)
+        self.log_view = QPlainTextEdit(log_tab)
         self.log_view.setReadOnly(True)
-        self.log_view.setMinimumHeight(180)
-        d_lay.addWidget(self.log_view)
+        self.log_view.setMinimumHeight(210)
+        l_lay.addWidget(self.log_view)
+        log_btn_row = QHBoxLayout()
+        log_btn_row.addStretch(1)
+        clear_log_btn = QPushButton("Clear Log")
+        clear_log_btn.clicked.connect(self.log_view.clear)
+        log_btn_row.addWidget(clear_log_btn)
+        l_lay.addLayout(log_btn_row)
+
+        self.tabs.addTab(log_tab, "Activity Log")
+        d_lay.addWidget(self.tabs)
 
         self.status_line = QLabel("", self.drawer)
         self.status_line.setObjectName("MutedLabel")
@@ -680,14 +791,21 @@ class WaterDiveWindow(QWidget):
     def _on_toggle_drawer(self) -> None:
         show = not self.drawer.isVisible()
         self.drawer.setVisible(show)
-        self.drawer_btn.setText("▾" if show else "▴")
+        self.drawer_btn.setText("Settings ▾" if show else "Settings ▴")
         self._resize_anchored()
 
-    def _on_toggle_tts(self) -> None:
-        self.tts.enabled = not self.tts.enabled
+    def _on_speak_checkbox_toggled(self, enabled: bool) -> None:
+        self.tts.enabled = bool(enabled)
         self.tts_btn.setText("Speak" if self.tts.enabled else "Muted")
         if not self.tts.enabled:
             self.tts.stop()
+
+    def _on_toggle_tts(self) -> None:
+        enabled = not self.tts.enabled
+        if hasattr(self, "speak_cb"):
+            self.speak_cb.setChecked(enabled)
+        else:
+            self._on_speak_checkbox_toggled(enabled)
 
     def _on_toggle_mic(self) -> None:
         if not self.recorder.is_recording:
@@ -697,7 +815,9 @@ class WaterDiveWindow(QWidget):
             except Exception as exc:
                 self._append_log(f"[MIC ERR] {exc}")
                 self.drawer.show()
-                self.drawer_btn.setText("▾")
+                if hasattr(self, "tabs"):
+                    self.tabs.setCurrentIndex(1)
+                self.drawer_btn.setText("Settings ▾")
                 self._resize_anchored()
                 return
             self.mic_btn.setObjectName("MicBtnActive")
@@ -751,7 +871,11 @@ class WaterDiveWindow(QWidget):
             return
         self._append_log(f"[YOU] {clean}")
         self.input_edit.setText(clean)
-        self._on_submit()
+        if not hasattr(self, "auto_send_voice_cb") or self.auto_send_voice_cb.isChecked():
+            self._on_submit()
+        else:
+            self._set_state("idle")
+            self.input_edit.setFocus()
 
     def _build_runtime_config(self) -> Config:
         gm = self.game_cb.currentText().strip().lower() if hasattr(self, "game_cb") else self.config.game_mode
@@ -785,7 +909,8 @@ class WaterDiveWindow(QWidget):
             stt_api_key=self.config.stt_api_key,
             ptt_key=self._ptt_key,
             overlay_enabled=self.overlay_cb.isChecked(),
-            narrate_actions=self.config.narrate_actions,
+            narrate_actions=self.narrate_cb.isChecked() if hasattr(self, "narrate_cb") else self.config.narrate_actions,
+            auto_send_voice=self.auto_send_voice_cb.isChecked() if hasattr(self, "auto_send_voice_cb") else self.config.auto_send_voice,
             game_mode=gm,
             system_prompt=self.config.system_prompt,
         )

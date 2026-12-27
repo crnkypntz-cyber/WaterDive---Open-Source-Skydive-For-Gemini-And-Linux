@@ -696,3 +696,82 @@ def test_wayland_fast_grim_stdout_and_cached_output() -> None:
     assert len(grim_cmds) == 2
     assert grim_cmds[0] == ["/usr/bin/grim", "-o", "DP-1", "-t", "png", "-l", "0", "-"]
 
+
+def test_mouse_workflows_fast_delays_and_immediate_dispatch(tmp_path: Path) -> None:
+    import subprocess
+    from types import SimpleNamespace
+    from waterdive_core.config import ACTION_SPEED_DELAYS, DEFAULT_SYSTEM_PROMPT
+    from waterdive_core.providers.base import ProviderTurn
+    from waterdive_core.providers.gemini import _parse_gemini_call
+
+    # Faster post-output action delays + new auto_send_voice toggle default.
+    assert ACTION_SPEED_DELAYS["fast"] <= 0.03
+    assert ACTION_SPEED_DELAYS["balanced"] <= 0.15
+    assert Config().auto_send_voice is True
+    # System prompt teaches surveys/forms & scrolling over email content panes.
+    low_prompt = DEFAULT_SYSTEM_PROMPT.lower()
+    assert "survey" in low_prompt and "scroll" in low_prompt and "email" in low_prompt
+
+    # Gemini scroll supports both magnitude_in_pixels and amount fallback.
+    a1 = _parse_gemini_call(SimpleNamespace(name="scroll", arguments={"direction": "down", "magnitude_in_pixels": 500, "x": 500, "y": 500}, id="c1"), 1000, 1000)
+    assert a1.kind == "scroll" and a1.amount == 5 and a1.direction == "down"
+    a2 = _parse_gemini_call(SimpleNamespace(name="scroll", arguments={"direction": "up", "amount": 6, "x": 500, "y": 500}, id="c2"), 1000, 1000)
+    assert a2.kind == "scroll" and a2.amount == 6 and a2.direction == "up"
+
+    # X11 chains mousemove + click / scroll into a single xdotool invocation.
+    x11 = X11Backend()
+    x11._xdotool = "/usr/bin/xdotool"
+    xdo_calls: list[list[str]] = []
+    with patch("subprocess.run", side_effect=lambda cmd, **kw: xdo_calls.append(cmd)):
+        r1 = x11.execute(Action(kind="click", x=300, y=400), dry_run=False)
+        r2 = x11.execute(Action(kind="scroll", x=500, y=600, direction="down", amount=6), dry_run=False)
+    assert r1.ok and r2.ok
+    assert len(xdo_calls) == 2
+    assert xdo_calls[0][:4] == ["/usr/bin/xdotool", "mousemove", "--sync", "300"] and "click" in xdo_calls[0]
+    assert xdo_calls[1][:4] == ["/usr/bin/xdotool", "mousemove", "--sync", "500"] and "5" in xdo_calls[1]
+
+    # Wayland updates _last_cursor and supports dotool scroll fallback.
+    wl = WaylandBackend()
+    wl._ydotool = None
+    wl._dotool = "/usr/bin/dotool"
+    wl_inputs: list[str] = []
+    with patch("subprocess.run", side_effect=lambda cmd, **kw: wl_inputs.append(kw.get("input", "")) or subprocess.CompletedProcess(cmd, 0)):
+        r3 = wl.execute(Action(kind="scroll", x=250, y=350, direction="down", amount=5), dry_run=False)
+    assert r3.ok
+    assert wl._last_cursor == (250, 350)
+    assert wl_inputs == ["mouseto 250 350\n", "wheel -5\n"]
+
+    # Engine executes turn actions BEFORE emitting/speaking turn.text.
+    events: list[str] = []
+
+    class TrackingBackend(MockBackend):
+        def execute(self, action, *, dry_run=True, stop_event=None):
+            events.append(f"exec:{action.kind}")
+            return super().execute(action, dry_run=dry_run, stop_event=stop_event)
+
+    class OneShotProvider(MockProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.done = False
+
+        def start_task(self, prompt: str, frame: ScreenFrame, **kwargs):
+            return ProviderTurn(text="Clicking Next", actions=[Action(kind="click", x=10, y=20)], done=False)
+
+        def continue_task(self, actions_and_results, frame: ScreenFrame, *, user_steer=None):
+            return ProviderTurn(text="Finished", actions=[], done=True)
+
+    cfg = Config(provider="mock", display_backend="mock", tts_enabled=False, dry_run=True, action_speed="fast", audit_log=str(tmp_path / "order.jsonl"))
+    eng = WaterDiveEngine(
+        cfg,
+        backend=TrackingBackend(),
+        provider=OneShotProvider(),
+        on_text=lambda t: events.append(f"text:{t}"),
+    )
+    try:
+        eng.run("Click next")
+    finally:
+        eng.close()
+
+    assert events.index("exec:click") < events.index("text:Clicking Next")
+
+

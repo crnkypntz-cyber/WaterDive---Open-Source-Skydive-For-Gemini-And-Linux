@@ -80,9 +80,16 @@ def _parse_gemini_call(step: Any, display_w: int, display_h: int) -> Action:
         raw_keys = args.get("keys") or []
         return Action(kind="hotkey", keys=parse_key_combo(raw_keys), **base_kwargs)
     if fname == "scroll":
-        mag = int(args.get("magnitude_in_pixels", 300) or 300)
-        # Convert pixel magnitude into wheel notches (bounded 1..20)
-        notches = max(1, min(20, int(round(mag / 100))))
+        raw_mag = args.get("magnitude_in_pixels")
+        if raw_mag is None:
+            raw_mag = args.get("magnitude")
+        if raw_mag is None:
+            raw_amt = args.get("amount")
+            notches = max(1, min(20, int(raw_amt))) if raw_amt is not None else 3
+        else:
+            mag = int(raw_mag or 300)
+            # Convert pixel magnitude into wheel notches (bounded 1..20)
+            notches = max(1, min(20, int(round(mag / 100))))
         return Action(
             kind="scroll",
             direction=str(args.get("direction", "down")).lower(),
