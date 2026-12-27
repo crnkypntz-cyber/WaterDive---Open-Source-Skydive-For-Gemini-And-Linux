@@ -335,9 +335,12 @@ def test_ollama_and_local_providers_and_system_prompt() -> None:
     from waterdive_core.providers import OllamaProvider, OpenAICompatLocalProvider, create_provider
     from waterdive_core.providers.ollama import _extract_json_object, _parse_model_turn
 
-    # Unified system prompt clearly communicates vision, mouse/keyboard, voice/TTS, and loop abilities.
-    for phrase in ("Live Desktop Vision", "Full Mouse Control", "Full Keyboard Control", "Right Alt", "TTS"):
+    # Unified system prompt clearly communicates vision, mouse/keyboard, voice/TTS, and action-first mandate.
+    for phrase in ("ALWAYS ACT, DO NOT JUST INSTRUCT", "Live Desktop Vision", "Full Mouse Control", "Full Keyboard Control", "Right Alt", "TTS"):
         assert phrase in DEFAULT_SYSTEM_PROMPT
+    assert "Dry-Run/Safe mode" not in DEFAULT_SYSTEM_PROMPT
+    default_cfg = Config()
+    assert default_cfg.dry_run is False and default_cfg.confirm is True
 
     assert "qwen3-vl:8b" in models_for("ollama")
     assert "gemma3:12b" in models_for("ollama")
@@ -479,7 +482,7 @@ def test_cli_check_and_mock_run(capsys) -> None:
     assert rc_custom == 0
     assert "F9" in capsys.readouterr().out
 
-    rc2 = waterdive.main(["hello world", "--provider", "mock", "--backend", "mock", "--no-tts", "--speed", "fast"])
+    rc2 = waterdive.main(["hello world", "--provider", "mock", "--backend", "mock", "--dry-run", "--no-tts", "--speed", "fast"])
     assert rc2 == 0
     out2 = capsys.readouterr().out
     assert "Mock demo completed" in out2

@@ -58,7 +58,8 @@ def build_parser(*, default_backend: str = "auto", include_prompt: bool = True, 
         help="Low-res fast screenshot mode for games: snake (320x180), game (480x270), fps/Minecraft/CS (640x360).",
     )
     parser.add_argument("--resolution", default="", help="Custom screenshot max resolution (e.g. 320x180, 480x270, 640x360).")
-    parser.add_argument("--live", action="store_true", help="Enable live OS mouse/keyboard input (default is dry-run).")
+    parser.add_argument("--live", action="store_true", help="Enable live OS mouse/keyboard input (default).")
+    parser.add_argument("--dry-run", action="store_true", help="Simulate actions safely without sending real mouse/keyboard input.")
     parser.add_argument("--confirm", action="store_true", help="Prompt before executing mutating or sensitive actions.")
     parser.add_argument("--tts", choices=["auto", "piper", "espeak-ng", "spd-say", "festival", "gemini", "off"], default="auto", help="Text-to-speech engine.")
     parser.add_argument("--no-tts", action="store_true", help="Disable spoken AI output.")
@@ -81,14 +82,20 @@ def args_to_config(args: argparse.Namespace) -> Config:
         "monitor": args.monitor,
         "max_steps": args.max_steps,
         "image_path": args.image,
-        "dry_run": not args.live,
-        "confirm": bool(args.confirm) or not args.live,
         "audit_log": args.audit_log,
         "tts_enabled": (not args.no_tts) and (args.tts != "off"),
         "tts_engine": "off" if args.no_tts else args.tts,
         "stt_engine": args.stt,
         "overlay_enabled": not args.no_overlay,
     }
+    if args.dry_run:
+        kwargs["dry_run"] = True
+    elif args.live:
+        kwargs["dry_run"] = False
+    if args.confirm:
+        kwargs["confirm"] = True
+    elif args.live:
+        kwargs["confirm"] = False
     if args.game_mode is not None:
         kwargs["game_mode"] = args.game_mode
         if args.game_mode in GAME_MODE_PRESETS and args.game_mode != "off" and args.speed is None:

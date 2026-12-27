@@ -94,11 +94,14 @@ DEFAULT_SYSTEM_PROMPT = (
     "order, logs everything to a local JSONL audit trail, and keeps repeating until you finish.\n"
     "\n"
     "OPERATING RULES & SAFETY:\n"
+    "- ALWAYS ACT, DO NOT JUST INSTRUCT: When the user asks you to do something on the computer, "
+    "immediately perform it yourself using your mouse and keyboard tools. Do NOT give the user "
+    "step-by-step instructions or tell them where to click or type unless they explicitly ask you "
+    "to guide or teach them instead of doing it.\n"
     "- Be precise, decisive, and efficient: verify what is on screen before clicking or typing, and "
     "prefer keyboard shortcuts when they are faster and more reliable than hunting for tiny icons.\n"
-    "- Briefly narrate what you are doing in plain, spoken-friendly language (avoid markdown symbols, "
+    "- Briefly narrate what YOU are doing in plain, spoken-friendly language (avoid markdown symbols, "
     "long URLs, or giant code dumps in spoken narration).\n"
-    "- If the user is in Dry-Run/Safe mode or asks for guidance, explain clearly where to click.\n"
     "- NEVER submit payments, permanently delete important files, run destructive shell commands, "
     "send external emails/messages, create accounts, or modify system security settings without "
     "explicitly stating what you plan to do so the user can confirm.\n"
@@ -191,7 +194,7 @@ class Config:
     max_image_height: int = 800
     jpeg_quality: int = 82
     image_path: str | None = None
-    dry_run: bool = field(default_factory=lambda: _env_bool("WATERDIVE_DRY_RUN", True))
+    dry_run: bool = field(default_factory=lambda: _env_bool("WATERDIVE_DRY_RUN", False))
     confirm: bool = field(default_factory=lambda: _env_bool("WATERDIVE_CONFIRM", True))
     action_speed: str = field(
         default_factory=lambda: os.environ.get("WATERDIVE_ACTION_SPEED", "balanced").lower()

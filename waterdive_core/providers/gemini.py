@@ -176,12 +176,17 @@ class GeminiProvider(AIProvider):
         if audio_bytes:
             prompt_text += (
                 "The user spoke their request in the attached audio clip. "
-                "Listen to it carefully and carry out their request on the desktop."
+                "Listen carefully and IMMEDIATELY execute the request yourself using your mouse and keyboard "
+                "computer_use tools. Do not reply with instructions telling the user what to do."
             )
             if prompt.strip():
                 prompt_text += f"\nOptional text note: {prompt.strip()}"
         else:
-            prompt_text += f"User request: {prompt}"
+            prompt_text += (
+                f"User request: {prompt}\n"
+                "IMMEDIATELY execute this request yourself using your mouse and keyboard computer_use tools. "
+                "Do not reply with instructions telling the user what to do."
+            )
 
         input_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt_text}]
         if audio_bytes:
