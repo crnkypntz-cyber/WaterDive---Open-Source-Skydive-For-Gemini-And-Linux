@@ -719,8 +719,25 @@ class WaterDiveWindow(QWidget):
         d_lay.addWidget(self.status_line)
 
         self.drawer.hide()
-        # Bottom-anchored stacking: drawer and confirm bar expand upward above the pill.
+
+        # Compact live reply strip above the pill so AI responses/errors are always visible.
+        self.reply_bar = QFrame(self)
+        self.reply_bar.setObjectName("DrawerFrame")
+        r_row = QHBoxLayout(self.reply_bar)
+        r_row.setContentsMargins(12, 6, 8, 6)
+        self.reply_label = QLabel("", self.reply_bar)
+        self.reply_label.setWordWrap(True)
+        r_row.addWidget(self.reply_label, 1)
+        reply_close = QPushButton("×", self.reply_bar)
+        reply_close.setFixedWidth(24)
+        reply_close.setToolTip("Dismiss reply")
+        reply_close.clicked.connect(self._hide_reply_bar)
+        r_row.addWidget(reply_close)
+        self.reply_bar.hide()
+
+        # Bottom-anchored stacking: drawer, reply bar, and confirm bar expand upward above the pill.
         outer.addWidget(self.drawer)
+        outer.addWidget(self.reply_bar)
         outer.addWidget(self.confirm_bar)
         outer.addWidget(self.pill)
 
@@ -856,11 +873,27 @@ class WaterDiveWindow(QWidget):
         else:
             self._position_bottom_center()
 
+    def _hide_reply_bar(self) -> None:
+        if hasattr(self, "reply_bar"):
+            self.reply_bar.hide()
+            self._resize_anchored()
+
     def _append_log(self, msg: str) -> None:
         self.log_view.appendPlainText(msg)
+        if msg.startswith(("[ERROR]", "[WARN]")) and hasattr(self, "reply_bar"):
+            self.reply_label.setText(msg[:220])
+            self.reply_bar.show()
+            self._resize_anchored()
 
     def _on_ai_text(self, text: str) -> None:
-        self.status_line.setText(text[:160])
+        clean = (text or "").strip()
+        if not clean:
+            return
+        self.status_line.setText(clean[:160])
+        if hasattr(self, "reply_bar"):
+            self.reply_label.setText(clean[:280])
+            self.reply_bar.show()
+            self._resize_anchored()
 
     def _set_state(self, state: str) -> None:
         self.status_dot.set_state(state)
@@ -1072,23 +1105,33 @@ class WaterDiveWindow(QWidget):
             elif action.x is not None and action.y is not None:
                 self._bridge.annotate_point_sig.emit(action.x, action.y, label)
 
-        engine = WaterDiveEngine(
-            cfg,
-            backend=create_backend(cfg),
-            tts=self.tts,
-            on_log=_log_bridge,
-            on_text=_text_bridge,
-            on_annotate=_annotate_bridge,
-            on_state=_state_bridge,
-            confirm_callback=_confirm_bridge,
-        )
+        try:
+            backend = create_backend(cfg)
+            engine = WaterDiveEngine(
+                cfg,
+                backend=backend,
+                tts=self.tts,
+                on_log=_log_bridge,
+                on_text=_text_bridge,
+                on_annotate=_annotate_bridge,
+                on_state=_state_bridge,
+                confirm_callback=_confirm_bridge,
+            )
+        except Exception as exc:
+            msg = f"[ERROR] Failed to start: {exc}"
+            self._append_log(msg)
+            self._on_ai_text(f"Error: {exc}")
+            self._set_state("idle")
+            return
         self._engine = engine
 
         def _runner() -> None:
             try:
                 engine.run(prompt, audio_bytes=audio_bytes, audio_mime=audio_mime)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_bridge(f"[ERROR] {exc}")
+                _text_bridge(f"Error: {exc}")
+                _state_bridge("idle")
             finally:
                 if gen == self._task_gen:
                     self._bridge.run_finished_sig.emit()

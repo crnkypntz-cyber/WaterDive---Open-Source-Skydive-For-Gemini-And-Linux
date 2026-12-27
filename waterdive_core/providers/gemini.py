@@ -30,9 +30,16 @@ def _normalize_safety(raw: Any) -> tuple[str, str]:
 
 def _parse_gemini_call(step: Any, display_w: int, display_h: int) -> Action:
     """Map a Gemini `computer_use` function_call step into a unified Action."""
-    fname = str(getattr(step, "name", "") or "")
-    call_id = str(getattr(step, "id", "") or "")
-    args = getattr(step, "arguments", None) or {}
+    nested = step.get("function_call") if isinstance(step, dict) else getattr(step, "function_call", None)
+    target = nested if nested is not None else step
+    if isinstance(target, dict):
+        fname = str(target.get("name") or "")
+        call_id = str(target.get("id") or (step.get("id") if isinstance(step, dict) else getattr(step, "id", "")) or "")
+        args = target.get("arguments") or target.get("args") or {}
+    else:
+        fname = str(getattr(target, "name", "") or "")
+        call_id = str(getattr(target, "id", "") or getattr(step, "id", "") or "")
+        args = getattr(target, "arguments", None) or getattr(target, "args", None) or {}
     if not isinstance(args, dict):
         try:
             args = dict(args)
@@ -112,23 +119,39 @@ def _parse_gemini_call(step: Any, display_w: int, display_h: int) -> Action:
     return Action(kind=fname or "unknown", **base_kwargs)
 
 
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    """Read a field from either an SDK object or a plain dict."""
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
 def _extract_gemini_text(interaction: Any) -> str:
     parts: list[str] = []
-    for step in getattr(interaction, "steps", None) or []:
-        stype = getattr(step, "type", None)
+    for step in _field(interaction, "steps") or []:
+        stype = _field(step, "type")
         if stype in {"model_output", "message", "text"}:
-            for block in getattr(step, "content", None) or []:
-                btext = getattr(block, "text", None)
-                if btext and getattr(block, "type", "text") in {"text", "output_text"}:
-                    parts.append(str(btext).strip())
-            if not parts and getattr(step, "text", None):
-                parts.append(str(step.text).strip())
+            content = _field(step, "content")
+            if isinstance(content, str) and content.strip():
+                parts.append(content.strip())
+            else:
+                for block in content or []:
+                    if isinstance(block, str) and block.strip():
+                        parts.append(block.strip())
+                        continue
+                    btext = _field(block, "text")
+                    if btext and _field(block, "type", "text") in {"text", "output_text"}:
+                        parts.append(str(btext).strip())
+            if not parts and _field(step, "text"):
+                parts.append(str(_field(step, "text")).strip())
     if not parts:
-        for out in getattr(interaction, "outputs", None) or []:
-            if getattr(out, "type", None) in {"text", "output_text"} and getattr(out, "text", None):
-                parts.append(str(out.text).strip())
-    if not parts and getattr(interaction, "output_text", None):
-        parts.append(str(interaction.output_text).strip())
+        for out in _field(interaction, "outputs") or []:
+            if isinstance(out, str) and out.strip():
+                parts.append(out.strip())
+            elif _field(out, "type") in {"text", "output_text"} and _field(out, "text"):
+                parts.append(str(_field(out, "text")).strip())
+    if not parts and _field(interaction, "output_text"):
+        parts.append(str(_field(interaction, "output_text")).strip())
     return "\n".join(p for p in parts if p).strip()
 
 
@@ -278,14 +301,14 @@ class GeminiProvider(AIProvider):
         return self._process_interaction(interaction, frame.display_width, frame.display_height)
 
     def _process_interaction(self, interaction: Any, display_w: int, display_h: int) -> ProviderTurn:
-        self._last_interaction_id = getattr(interaction, "id", None)
+        self._last_interaction_id = _field(interaction, "id")
         text = _extract_gemini_text(interaction)
         actions: list[Action] = []
-        for step in getattr(interaction, "steps", None) or []:
-            if getattr(step, "type", None) == "function_call":
+        for step in _field(interaction, "steps") or []:
+            if _field(step, "type") == "function_call":
                 actions.append(_parse_gemini_call(step, display_w, display_h))
         if not actions:
-            for out in getattr(interaction, "outputs", None) or []:
-                if getattr(out, "type", None) == "function_call":
+            for out in _field(interaction, "outputs") or []:
+                if _field(out, "type") == "function_call":
                     actions.append(_parse_gemini_call(out, display_w, display_h))
         return ProviderTurn(text=text, actions=actions, done=(len(actions) == 0))

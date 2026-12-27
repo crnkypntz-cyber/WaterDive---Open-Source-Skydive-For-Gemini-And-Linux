@@ -903,5 +903,54 @@ def test_screen_click_aliases_hyprctl_ydotool_and_monitor_offset() -> None:
     assert xdo_cmds[0][:5] == ["/usr/bin/xdotool", "mousemove", "--sync", "2020", "200"]
 
 
+def test_gemini_dict_responses_and_direct_audio_retry(tmp_path: Path) -> None:
+    from waterdive_core.providers.base import ProviderTurn
+    from waterdive_core.providers.gemini import GeminiProvider, _extract_gemini_text
+
+    # 1. Dict-shaped Gemini interaction steps & outputs parse cleanly.
+    inter_dict = {
+        "id": "ix-99",
+        "steps": [
+            {"type": "model_output", "content": [{"type": "text", "text": "Clicking A"}]},
+            {"type": "function_call", "function_call": {"name": "click_at", "id": "fc-1", "arguments": {"x": 500, "y": 500}}},
+        ],
+    }
+    assert _extract_gemini_text(inter_dict) == "Clicking A"
+    prov = GeminiProvider(model="gemini-helium", system_prompt="test")
+    turn = prov._process_interaction(inter_dict, 1000, 1000)
+    assert turn.text == "Clicking A"
+    assert len(turn.actions) == 1 and turn.actions[0].kind == "click"
+    assert (turn.actions[0].x, turn.actions[0].y) == (500, 500)
+
+    # 2. Direct-audio retry preserves audio_bytes & emits visible warning text if still empty.
+    seen_audio: list[bytes | None] = []
+    texts: list[str] = []
+
+    class AudioRetryProvider(MockProvider):
+        name = "gemini"
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def start_task(self, prompt: str, frame: ScreenFrame, *, audio_bytes=None, audio_mime="audio/wav"):
+            self.calls += 1
+            seen_audio.append(audio_bytes)
+            return ProviderTurn(text="", actions=[], done=True)
+
+    ap = AudioRetryProvider()
+    cfg = Config(provider="gemini", display_backend="mock", tts_enabled=False, dry_run=True, retry_empty_response=True, audit_log=str(tmp_path / "audio_retry.jsonl"))
+    eng = WaterDiveEngine(cfg, backend=MockBackend(), provider=ap, on_text=texts.append)
+    try:
+        eng.run("", audio_bytes=b"RIFFWAV", audio_mime="audio/wav")
+    finally:
+        eng.close()
+
+    assert ap.calls == 2
+    assert seen_audio == [b"RIFFWAV", b"RIFFWAV"]
+    assert texts and "no text or actions" in texts[0]
+
+
+
 
 

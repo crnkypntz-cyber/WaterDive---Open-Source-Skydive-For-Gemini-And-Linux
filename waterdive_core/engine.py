@@ -217,10 +217,14 @@ class WaterDiveEngine:
                             "the needed mouse/keyboard action immediately or give a brief answer.)"
                         ).strip()
                         self.provider.reset()
-                        turn = self.provider.start_task(retry_prompt, frame)
+                        if audio_bytes and self.provider.name == "gemini":
+                            turn = self.provider.start_task(retry_prompt, frame, audio_bytes=audio_bytes, audio_mime=audio_mime)
+                        else:
+                            turn = self.provider.start_task(retry_prompt, frame)
                         step_num -= 1
                         continue
                     warn_msg = "AI returned no text or actions. Try rephrasing, checking the API/model, or enabling a higher resolution."
+                    self._emit_text(warn_msg)
                     self._emit_log(f"[WARN] {warn_msg}")
                     self.audit.log("task_empty", {"steps": step_num})
                     if self.config.tts_enabled and not self._stop_event.is_set():
