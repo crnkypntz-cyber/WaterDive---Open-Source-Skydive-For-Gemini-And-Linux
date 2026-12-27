@@ -56,9 +56,18 @@ def _parse_gemini_call(step: Any, display_w: int, display_h: int) -> Action:
         "call_id": call_id,
     }
 
-    if fname in {"click", "double_click", "triple_click", "middle_click", "right_click", "mouse_down", "mouse_up", "move"}:
-        return Action(kind=fname, **base_kwargs)
-    if fname == "drag_and_drop":
+    alias_map = {
+        "click_at": "click",
+        "left_click": "click",
+        "hover_at": "move",
+        "move_cursor": "move",
+        "mouse_move": "move",
+        "left_click_drag": "drag_and_drop",
+    }
+    norm_fname = alias_map.get(fname, fname)
+    if norm_fname in {"click", "double_click", "triple_click", "middle_click", "right_click", "mouse_down", "mouse_up", "move"}:
+        return Action(kind=norm_fname, **base_kwargs)
+    if norm_fname == "drag_and_drop":
         sx = denormalize_coord(args.get("start_x", 0), display_w, 1000)
         sy = denormalize_coord(args.get("start_y", 0), display_h, 1000)
         ex = denormalize_coord(args.get("end_x", 0), display_w, 1000)

@@ -730,16 +730,17 @@ def test_mouse_workflows_fast_delays_and_immediate_dispatch(tmp_path: Path) -> N
     assert xdo_calls[0][:4] == ["/usr/bin/xdotool", "mousemove", "--sync", "300"] and "click" in xdo_calls[0]
     assert xdo_calls[1][:4] == ["/usr/bin/xdotool", "mousemove", "--sync", "500"] and "5" in xdo_calls[1]
 
-    # Wayland updates _last_cursor and supports dotool scroll fallback.
+    # Wayland updates _last_cursor and supports dotool scroll fallback with normalized mouseto coords.
     wl = WaylandBackend()
     wl._ydotool = None
     wl._dotool = "/usr/bin/dotool"
+    wl._last_display_w, wl._last_display_h = 1000, 1000
     wl_inputs: list[str] = []
     with patch("subprocess.run", side_effect=lambda cmd, **kw: wl_inputs.append(kw.get("input", "")) or subprocess.CompletedProcess(cmd, 0)):
         r3 = wl.execute(Action(kind="scroll", x=250, y=350, direction="down", amount=5), dry_run=False)
     assert r3.ok
     assert wl._last_cursor == (250, 350)
-    assert wl_inputs == ["mouseto 250 350\n", "wheel -5\n"]
+    assert wl_inputs == ["mouseto 0.2500 0.3500\n", "wheel -5\n"]
 
     # Engine executes turn actions BEFORE emitting/speaking turn.text.
     events: list[str] = []
@@ -854,6 +855,53 @@ def test_empty_response_retry_warn_context_toggle_and_math_prompt(tmp_path: Path
     assert sp.continues == 0
     assert sp.resets == 1
     assert any("context=off" in ln for ln in ctx_logs)
+
+
+def test_screen_click_aliases_hyprctl_ydotool_and_monitor_offset() -> None:
+    import os
+    import subprocess
+    from types import SimpleNamespace
+    from waterdive_core.providers.gemini import _parse_gemini_call
+
+    # 1. Gemini click/move aliases normalize properly so clicks are never rejected.
+    assert _parse_gemini_call(SimpleNamespace(name="click_at", arguments={"x": 500, "y": 500}, id="a1"), 1920, 1080).kind == "click"
+    assert _parse_gemini_call(SimpleNamespace(name="left_click", arguments={"x": 500, "y": 500}, id="a2"), 1920, 1080).kind == "click"
+    assert _parse_gemini_call(SimpleNamespace(name="hover_at", arguments={"x": 500, "y": 500}, id="a3"), 1920, 1080).kind == "move"
+    assert _parse_gemini_call(SimpleNamespace(name="left_click_drag", arguments={"start_x": 0, "start_y": 0, "end_x": 500, "end_y": 500}, id="a4"), 1000, 1000).kind == "drag"
+
+    # 2. Wayland uses exact hyprctl movecursor on Hyprland and falls back to legacy ydotool `click 1`.
+    wl = WaylandBackend()
+    wl._hyprctl = "/usr/bin/hyprctl"
+    wl._ydotool = "/usr/bin/ydotool"
+    wl._dotool = None
+    cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        cmds.append(cmd)
+        if cmd == ["/usr/bin/ydotool", "click", "0xC0"]:
+            raise subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    with (
+        patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "sig"}, clear=False),
+        patch("subprocess.run", side_effect=fake_run),
+    ):
+        res = wl.execute(Action(kind="click", x=640, y=360), dry_run=False)
+    assert res.ok
+    assert ["/usr/bin/hyprctl", "dispatch", "movecursor", "640", "360"] in cmds
+    assert ["/usr/bin/ydotool", "click", "0xC0"] in cmds
+    assert ["/usr/bin/ydotool", "click", "1"] in cmds
+
+    # 3. X11 applies multi-monitor (left, top) offset when clicking.
+    x11 = X11Backend()
+    x11._xdotool = "/usr/bin/xdotool"
+    x11._monitor_offset = (1920, 0)
+    xdo_cmds: list[list[str]] = []
+    with patch("subprocess.run", side_effect=lambda cmd, **kw: xdo_cmds.append(cmd)):
+        xr = x11.execute(Action(kind="click", x=100, y=200), dry_run=False)
+    assert xr.ok
+    assert xdo_cmds[0][:5] == ["/usr/bin/xdotool", "mousemove", "--sync", "2020", "200"]
+
 
 
 

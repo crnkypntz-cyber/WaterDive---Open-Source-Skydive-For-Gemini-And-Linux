@@ -160,6 +160,7 @@ class DisplayBackend(ABC):
 
     def capture(self, *, prefer_jpeg: bool = True) -> ScreenFrame:
         img = self.capture_image()
+        self._last_display_w, self._last_display_h = img.size
         return encode_pil_frame(
             img,
             max_width=self.max_width,

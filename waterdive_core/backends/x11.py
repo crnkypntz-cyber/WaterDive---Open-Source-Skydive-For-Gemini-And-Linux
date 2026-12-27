@@ -98,7 +98,9 @@ class X11Backend(DisplayBackend):
             if self._mss is None:
                 self._mss = mss.mss()
             idx = self.monitor if self.monitor < len(self._mss.monitors) else 1
-            shot = self._mss.grab(self._mss.monitors[idx])
+            mon = self._mss.monitors[idx]
+            self._monitor_offset = (int(mon.get("left", 0)), int(mon.get("top", 0)))
+            shot = self._mss.grab(mon)
             return pil_image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         except Exception:
             if self._mss is not None:
@@ -160,31 +162,45 @@ class X11Backend(DisplayBackend):
             for k in reversed(mod_keys):
                 self._run_xdo("keyup", k)
 
+    def _abs_xy(self, x: int | None, y: int | None) -> tuple[int, int]:
+        ox, oy = getattr(self, "_monitor_offset", (0, 0))
+        return (int(x or 0) + ox, int(y or 0) + oy)
+
     def _execute_live(self, action: Action) -> ActionResult:
         try:
             kind = action.kind
             if kind == "move":
-                self._run_xdo("mousemove", "--sync", str(action.x or 0), str(action.y or 0))
+                ax, ay = self._abs_xy(action.x, action.y)
+                self._run_xdo("mousemove", "--sync", str(ax), str(ay))
             elif kind in {"click", "right_click", "middle_click", "double_click", "triple_click"}:
                 button = {"right_click": "3", "middle_click": "2"}.get(kind, "1")
                 repeat = {"double_click": "2", "triple_click": "3"}.get(kind, "1")
                 cmd: list[str] = []
                 if action.x is not None and action.y is not None:
-                    cmd.extend(["mousemove", "--sync", str(action.x), str(action.y)])
+                    ax, ay = self._abs_xy(action.x, action.y)
+                    cmd.extend(["mousemove", "--sync", str(ax), str(ay)])
                 cmd.extend(["click", "--repeat", repeat, "--delay", "25", button])
                 self._with_modifiers(action.modifiers, lambda: self._run_xdo(*cmd))
             elif kind == "mouse_down":
-                cmd = ["mousemove", "--sync", str(action.x), str(action.y)] if (action.x is not None and action.y is not None) else []
-                cmd.extend(["mousedown", "1"])
+                if action.x is not None and action.y is not None:
+                    ax, ay = self._abs_xy(action.x, action.y)
+                    cmd = ["mousemove", "--sync", str(ax), str(ay), "mousedown", "1"]
+                else:
+                    cmd = ["mousedown", "1"]
                 self._run_xdo(*cmd)
             elif kind == "mouse_up":
-                cmd = ["mousemove", "--sync", str(action.x), str(action.y)] if (action.x is not None and action.y is not None) else []
-                cmd.extend(["mouseup", "1"])
+                if action.x is not None and action.y is not None:
+                    ax, ay = self._abs_xy(action.x, action.y)
+                    cmd = ["mousemove", "--sync", str(ax), str(ay), "mouseup", "1"]
+                else:
+                    cmd = ["mouseup", "1"]
                 self._run_xdo(*cmd)
             elif kind == "drag":
-                sx, sy = action.x or 0, action.y or 0
-                ex = action.end_x if action.end_x is not None else sx
-                ey = action.end_y if action.end_y is not None else sy
+                sx, sy = self._abs_xy(action.x, action.y)
+                ex, ey = self._abs_xy(
+                    action.end_x if action.end_x is not None else action.x,
+                    action.end_y if action.end_y is not None else action.y,
+                )
                 def _do_drag() -> None:
                     self._run_xdo("mousemove", "--sync", str(sx), str(sy), "mousedown", "1")
                     time.sleep(0.03)
@@ -198,12 +214,17 @@ class X11Backend(DisplayBackend):
             elif kind == "scroll":
                 btn = {"up": "4", "down": "5", "left": "6", "right": "7"}.get((action.direction or "down").lower(), "5")
                 clicks = max(1, min(50, int(action.amount or 3)))
-                cmd = ["mousemove", "--sync", str(action.x), str(action.y)] if (action.x is not None and action.y is not None) else []
+                if action.x is not None and action.y is not None:
+                    ax, ay = self._abs_xy(action.x, action.y)
+                    cmd = ["mousemove", "--sync", str(ax), str(ay)]
+                else:
+                    cmd = []
                 cmd.extend(["click", "--repeat", str(clicks), "--delay", "12", btn])
                 self._run_xdo(*cmd)
             elif kind == "type":
                 if action.x is not None and action.y is not None:
-                    self._run_xdo("mousemove", "--sync", str(action.x), str(action.y), "click", "1")
+                    ax, ay = self._abs_xy(action.x, action.y)
+                    self._run_xdo("mousemove", "--sync", str(ax), str(ay), "click", "1")
                     time.sleep(0.02)
                 if action.text:
                     self._run_xdo("type", "--clearmodifiers", "--delay", "8", "--", action.text)

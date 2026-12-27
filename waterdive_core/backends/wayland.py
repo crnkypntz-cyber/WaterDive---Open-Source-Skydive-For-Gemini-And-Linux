@@ -233,22 +233,68 @@ class WaylandBackend(DisplayBackend):
                 pass
         return self._last_cursor
 
+    def _ydotool_socket(self) -> str | None:
+        sock = os.environ.get("YDOTOOL_SOCKET")
+        if sock and Path(sock).exists():
+            return sock
+        for candidate in (
+            Path(os.environ.get("XDG_RUNTIME_DIR", "")) / ".ydotool_socket",
+            Path("/tmp/.ydotool_socket"),
+        ):
+            if str(candidate) and candidate.exists():
+                return str(candidate)
+        return None
+
+    def _ydotool_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        if not env.get("YDOTOOL_SOCKET"):
+            found = self._ydotool_socket()
+            if found:
+                env["YDOTOOL_SOCKET"] = found
+        return env
+
     def _run_ydotool(self, *args: str) -> None:
         if not self._ydotool:
             raise RuntimeError(
                 "Wayland pointer control requires `ydotool` (plus running `ydotoold` daemon). "
                 "Install: sudo pacman -S ydotool (Arch/CachyOS) or sudo apt install ydotool (Ubuntu/Mint)."
             )
-        subprocess.run([self._ydotool, *args], check=True, timeout=15)
+        subprocess.run([self._ydotool, *args], check=True, timeout=15, env=self._ydotool_env())
 
     def _move_abs(self, x: int, y: int) -> None:
+        ix, iy = int(x), int(y)
+        # On Hyprland, movecursor uses exact logical screen pixels (no uinput scaling mismatch).
+        if self._hyprctl and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            try:
+                subprocess.run(
+                    [self._hyprctl, "dispatch", "movecursor", str(ix), str(iy)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                self._last_cursor = (ix, iy)
+                return
+            except Exception:
+                pass
         if self._ydotool:
-            self._run_ydotool("mousemove", "--absolute", "-x", str(x), "-y", str(y))
-        elif self._dotool:
-            subprocess.run([self._dotool], input=f"mouseto {x} {y}\n", text=True, check=True, timeout=10)
-        else:
-            raise RuntimeError("No Wayland pointer driver found. Install `ydotool` (recommended) or `dotool`.")
-        self._last_cursor = (x, y)
+            try:
+                self._run_ydotool("mousemove", "--absolute", "-x", str(ix), "-y", str(iy))
+                self._last_cursor = (ix, iy)
+                return
+            except Exception:
+                if not self._dotool:
+                    raise
+        if self._dotool:
+            # dotool's `mouseto` expects normalized 0.0..1.0 coordinates.
+            dw = max(1, getattr(self, "_last_display_w", 1920))
+            dh = max(1, getattr(self, "_last_display_h", 1080))
+            nx = max(0.0, min(1.0, ix / dw))
+            ny = max(0.0, min(1.0, iy / dh))
+            subprocess.run([self._dotool], input=f"mouseto {nx:.4f} {ny:.4f}\n", text=True, check=True, timeout=10)
+            self._last_cursor = (ix, iy)
+            return
+        raise RuntimeError("No Wayland pointer driver found. Install `ydotool` (recommended) or `dotool`.")
 
     def _send_key_combo_ydotool(self, keys: list[str], *, hold_seconds: float = 0.0) -> None:
         codes = [_EVDEV_CODES.get(k.lower()) for k in keys]
@@ -303,17 +349,36 @@ class WaylandBackend(DisplayBackend):
             elif kind in {"click", "right_click", "middle_click", "double_click", "triple_click"}:
                 if action.x is not None and action.y is not None:
                     self._move_abs(action.x, action.y)
+                    time.sleep(0.02)
                 btn_key = {"right_click": "right", "middle_click": "middle"}.get(kind, "left")
                 repeat = {"double_click": 2, "triple_click": 3}.get(kind, 1)
+                legacy_btn = {"left": "1", "right": "2", "middle": "3"}[btn_key]
+
                 def _do_click() -> None:
+                    clicked = False
                     if self._ydotool:
                         code = _YDOTOOL_BTN[btn_key]
-                        self._run_ydotool("click", "--repeat", str(repeat), "--next-delay", "30", code)
-                    elif self._dotool:
-                        cmd = "\n".join(f"click {btn_key}" for _ in range(repeat)) + "\n"
-                        subprocess.run([self._dotool], input=cmd, text=True, check=True, timeout=10)
-                    else:
-                        raise RuntimeError("No Wayland click driver found. Install `ydotool` or `dotool`.")
+                        try:
+                            if repeat == 1:
+                                self._run_ydotool("click", code)
+                            else:
+                                self._run_ydotool("click", "--repeat", str(repeat), "--next-delay", "30", code)
+                            clicked = True
+                        except subprocess.CalledProcessError:
+                            # Older ydotool 0.1.x uses numeric button IDs (1=left, 2=right, 3=middle).
+                            try:
+                                self._run_ydotool("click", *(legacy_btn for _ in range(repeat)))
+                                clicked = True
+                            except subprocess.CalledProcessError:
+                                if not self._dotool:
+                                    raise
+                    if not clicked:
+                        if self._dotool:
+                            cmd = "\n".join(f"click {btn_key}" for _ in range(repeat)) + "\n"
+                            subprocess.run([self._dotool], input=cmd, text=True, check=True, timeout=10)
+                        else:
+                            raise RuntimeError("No Wayland click driver found. Install `ydotool` or `dotool`.")
+
                 self._with_modifiers(action.modifiers, _do_click)
             elif kind == "mouse_down":
                 if action.x is not None and action.y is not None:
