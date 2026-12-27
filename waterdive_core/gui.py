@@ -464,24 +464,24 @@ class WaterDiveWindow(QWidget):
         sg.setHorizontalSpacing(14)
         sg.setVerticalSpacing(6)
 
-        self.dry_run_cb = QCheckBox("Safe preview mode (no mouse or keyboard input)")
-        self.dry_run_cb.setToolTip("When checked, WaterDive only shows what it would do without moving your mouse or typing.")
+        self.dry_run_cb = QCheckBox("Safe preview mode (no keyboard input)")
+        self.dry_run_cb.setToolTip("When checked, WaterDive only shows what it would press/type without sending OS keyboard input.")
         self.dry_run_cb.setChecked(self.config.dry_run)
         self.dry_run_cb.toggled.connect(self._sync_live_button)
         sg.addWidget(self.dry_run_cb, 0, 0)
 
         self.confirm_cb = QCheckBox("Ask me before sensitive actions")
-        self.confirm_cb.setToolTip("Pauses for Allow / Deny before risky clicks, deletions, or commands (auto-skipped in Game Mode).")
+        self.confirm_cb.setToolTip("Pauses for Allow / Deny before risky commands or submissions (auto-skipped in Game Mode).")
         self.confirm_cb.setChecked(self.config.confirm)
         sg.addWidget(self.confirm_cb, 0, 1)
 
-        self.overlay_cb = QCheckBox("Show on-screen click & scroll highlights")
-        self.overlay_cb.setToolTip("Draws a pulsing ring where WaterDive clicks or scrolls.")
+        self.overlay_cb = QCheckBox("Show on-screen overlay highlights")
+        self.overlay_cb.setToolTip("Draws optional on-screen callout highlights.")
         self.overlay_cb.setChecked(self.config.overlay_enabled)
         sg.addWidget(self.overlay_cb, 1, 0)
 
-        self.narrate_cb = QCheckBox("Narrate each click & key out loud")
-        self.narrate_cb.setToolTip("Speaks a short action cue when the AI clicks, scrolls, or presses a key.")
+        self.narrate_cb = QCheckBox("Narrate each key action out loud")
+        self.narrate_cb.setToolTip("Speaks a short cue when the AI presses keys or types.")
         self.narrate_cb.setChecked(self.config.narrate_actions)
         sg.addWidget(self.narrate_cb, 1, 1)
 
@@ -684,7 +684,7 @@ class WaterDiveWindow(QWidget):
         s_lay.addWidget(voice_box)
 
         quick_row = QHBoxLayout()
-        tip_lbl = QLabel("Tip: Ask things like \"click through this survey\" or \"scroll down and summarize this email\".")
+        tip_lbl = QLabel("Keyboard-Only Mode: Try \"tab through this survey\", \"press Page Down and summarize this email\", or \"solve this math test\".")
         tip_lbl.setObjectName("MutedLabel")
         quick_row.addWidget(tip_lbl, 1)
         clear_marks_btn = QPushButton("Clear Highlights")

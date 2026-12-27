@@ -227,7 +227,7 @@ class X11Backend(DisplayBackend):
                     self._run_xdo("mousemove", "--sync", str(ax), str(ay), "click", "1")
                     time.sleep(0.02)
                 if action.text:
-                    self._run_xdo("type", "--clearmodifiers", "--delay", "8", "--", action.text)
+                    self._run_xdo("type", "--clearmodifiers", "--delay", "2", "--", action.text)
                 if action.press_enter:
                     self._run_xdo("key", "Return")
             elif kind in {"key", "hotkey"}:
@@ -237,7 +237,7 @@ class X11Backend(DisplayBackend):
                 mapped = [_to_xdotool_key(t) if (has_mod or len(t) != 1 or not t.isalpha()) else t for t in tokens if t]
                 combo = "+".join(mapped)
                 if combo:
-                    self._run_xdo("key", "--repeat", str(max(1, min(100, action.repeat))), "--delay", "30", combo)
+                    self._run_xdo("key", "--repeat", str(max(1, min(100, action.repeat))), "--delay", "10", combo)
             elif kind == "key_down":
                 tokens = action.keys or ([action.text] if action.text else [])
                 for t in tokens:

@@ -19,27 +19,24 @@ from ..config import DEFAULT_LOCAL_BASE_URL, DEFAULT_OLLAMA_HOST
 from .base import AIProvider, ProviderTurn
 
 _JSON_ACTION_CONTRACT = """
-LOCAL AI ACTION OUTPUT CONTRACT (respond with ONE valid JSON object per turn, no extra text):
+KEYBOARD-ONLY ACTION OUTPUT CONTRACT (respond with ONE valid JSON object per turn, no extra text):
 {
   "say": "Short, natural spoken sentence explaining what you are doing or your final answer.",
   "done": false,
   "actions": [
-    {"kind": "click", "x": 500, "y": 500, "intent": "Click the Submit button"}
+    {"kind": "hotkey", "keys": ["ctrl", "l"], "intent": "Focus the browser address bar"}
   ]
 }
 
-Coordinates:
-- Always use NORMALIZED coordinates in the range 0..999 (x=0 left, x=999 right, y=0 top, y=999 bottom).
-- WaterDive automatically scales them to the user's real monitor resolution.
-
-Supported action objects inside "actions":
-- {"kind": "click"|"double_click"|"triple_click"|"right_click"|"middle_click"|"move", "x": 0-999, "y": 0-999, "modifiers": "optional shift|ctrl|alt|super", "intent": "..."}
-- {"kind": "drag", "x": 0-999, "y": 0-999, "end_x": 0-999, "end_y": 0-999, "intent": "..."}
-- {"kind": "type", "text": "hello", "press_enter": false, "x": optional, "y": optional, "intent": "..."}
+Mouse input is DISABLED. ONLY use keyboard actions inside "actions":
+- {"kind": "type", "text": "hello", "press_enter": false, "intent": "..."}
 - {"kind": "key"|"hotkey", "keys": ["ctrl", "c"], "repeat": 1, "intent": "..."}
-- {"kind": "scroll", "direction": "up"|"down"|"left"|"right", "amount": 3, "x": optional, "y": optional, "intent": "..."}
-- {"kind": "wait", "seconds": 1.0, "intent": "..."}
+- {"kind": "hold_key", "keys": ["w"], "seconds": 0.5, "intent": "..."}
+- {"kind": "key_down"|"key_up", "keys": ["w"], "intent": "..."}
+- {"kind": "wait", "seconds": 0.5, "intent": "..."}
 - {"kind": "screenshot", "intent": "Inspect updated screen"}
+
+Helpful keys: tab, shift+tab, enter, space, escape, up, down, left, right, page_down, page_up, home, end, backspace, delete, super, alt+tab, ctrl+l, ctrl+f, ctrl+t, ctrl+w, ctrl+c, ctrl+v, ctrl+a.
 
 When the task is complete (or needs the user's help), return:
 {"say": "Concise spoken summary.", "done": true, "actions": []}

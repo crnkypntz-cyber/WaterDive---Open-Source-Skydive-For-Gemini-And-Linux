@@ -148,6 +148,8 @@ def test_gemini_provider_parsing_and_request_shape() -> None:
                 return interaction
 
     prov = GeminiProvider(model="gemini-helium", system_prompt="sys")
+    assert prov._use_builtin_cu is False
+    prov._use_builtin_cu = True
     prov._client = FakeClient()
     frame = ScreenFrame(data=b"img", mime_type="image/jpeg", display_width=1920, display_height=1080, sent_width=1280, sent_height=720)
     turn1 = prov.start_task("hi", frame)
@@ -235,7 +237,8 @@ def test_engine_end_to_end_and_confirmation_gate(tmp_path: Path) -> None:
         engine.close()
 
     assert "Mock demo completed" in out
-    assert len(annotations) == 1
+    assert len(annotations) == 0
+    assert any("keyboard-only" in line for line in logs)
     assert any("[DONE]" in line for line in logs)
     assert (tmp_path / "e2e.jsonl").is_file()
 
@@ -335,12 +338,13 @@ def test_ollama_and_local_providers_and_system_prompt() -> None:
     from waterdive_core.providers import OllamaProvider, OpenAICompatLocalProvider, create_provider
     from waterdive_core.providers.ollama import _extract_json_object, _parse_model_turn
 
-    # Unified system prompt clearly communicates vision, mouse/keyboard, voice/TTS, and action-first mandate.
-    for phrase in ("ALWAYS ACT, DO NOT JUST INSTRUCT", "Live Desktop Vision", "Full Mouse Control", "Full Keyboard Control", "Right Alt", "TTS"):
+    # Unified system prompt clearly communicates keyboard-only vision, instant control, voice, and action-first mandate.
+    for phrase in ("ALWAYS ACT, DO NOT JUST INSTRUCT", "KEYBOARD-ONLY", "Live Desktop Vision", "Instant Keyboard Control", "Right Alt"):
         assert phrase in DEFAULT_SYSTEM_PROMPT
     assert "Dry-Run/Safe mode" not in DEFAULT_SYSTEM_PROMPT
     default_cfg = Config()
     assert default_cfg.dry_run is False and default_cfg.confirm is True
+    assert default_cfg.action_speed == "fast"
 
     assert "qwen3-vl:8b" in models_for("ollama")
     assert "gemma3:12b" in models_for("ollama")
@@ -385,7 +389,7 @@ def test_ollama_and_local_providers_and_system_prompt() -> None:
     assert sent_requests[0][0] == "http://127.0.0.1:11434/api/chat"
     assert sent_requests[0][1]["model"] == "qwen3-vl:8b"
     assert "YOUR POWER, PROCESSING & ABILITIES" in sent_requests[0][1]["messages"][0]["content"]
-    assert "LOCAL AI ACTION OUTPUT CONTRACT" in sent_requests[0][1]["messages"][0]["content"]
+    assert "KEYBOARD-ONLY ACTION OUTPUT CONTRACT" in sent_requests[0][1]["messages"][0]["content"]
 
     # Test OpenAICompatLocalProvider (LM Studio / llama.cpp / vLLM) with bearer token.
     loc_cfg = Config(
@@ -756,7 +760,7 @@ def test_mouse_workflows_fast_delays_and_immediate_dispatch(tmp_path: Path) -> N
             self.done = False
 
         def start_task(self, prompt: str, frame: ScreenFrame, **kwargs):
-            return ProviderTurn(text="Clicking Next", actions=[Action(kind="click", x=10, y=20)], done=False)
+            return ProviderTurn(text="Pressing Tab", actions=[Action(kind="key", keys=["tab"])], done=False)
 
         def continue_task(self, actions_and_results, frame: ScreenFrame, *, user_steer=None):
             return ProviderTurn(text="Finished", actions=[], done=True)
@@ -769,11 +773,11 @@ def test_mouse_workflows_fast_delays_and_immediate_dispatch(tmp_path: Path) -> N
         on_text=lambda t: events.append(f"text:{t}"),
     )
     try:
-        eng.run("Click next")
+        eng.run("Move focus")
     finally:
         eng.close()
 
-    assert events.index("exec:click") < events.index("text:Clicking Next")
+    assert events.index("exec:key") < events.index("text:Pressing Tab")
 
 
 def test_empty_response_retry_warn_context_toggle_and_math_prompt(tmp_path: Path) -> None:
@@ -782,10 +786,10 @@ def test_empty_response_retry_warn_context_toggle_and_math_prompt(tmp_path: Path
     from waterdive_core.providers.base import ProviderTurn
     from waterdive_core.providers.gemini import _extract_gemini_text
 
-    # 1. System prompt includes math test A/B/C/D reasoning & bubble selection.
+    # 1. System prompt includes keyboard-only math test A/B/C/D reasoning.
     low = DEFAULT_SYSTEM_PROMPT.lower()
-    assert "math" in low and "a, b, c, d" in low and "bubble" in low
-    assert "never return an empty response" in low
+    assert "math" in low and "a, b, c, d" in low and "tab" in low
+    assert "keyboard-only" in low and "never return an empty response" in low
 
     # 2. Granular CLI resolution, quality, and --no-context work in & out of Game Mode.
     args = waterdive.build_parser().parse_args(["--game-mode", "fps", "--resolution", "800x450", "--quality", "72", "--no-context"])
@@ -917,6 +921,7 @@ def test_gemini_dict_responses_and_direct_audio_retry(tmp_path: Path) -> None:
     }
     assert _extract_gemini_text(inter_dict) == "Clicking A"
     prov = GeminiProvider(model="gemini-helium", system_prompt="test")
+    prov._use_builtin_cu = True
     turn = prov._process_interaction(inter_dict, 1000, 1000)
     assert turn.text == "Clicking A"
     assert len(turn.actions) == 1 and turn.actions[0].kind == "click"
@@ -954,14 +959,15 @@ def test_gemini_dict_responses_and_direct_audio_retry(tmp_path: Path) -> None:
 def test_gemini_31_flash_lite_ollama_thinking_and_wayland_scale() -> None:
     import os
     import subprocess
-    from waterdive_core.config import GEMINI_MODELS
+    from waterdive_core.config import ACTION_SPEED_DELAYS, GEMINI_MODELS
     from waterdive_core.providers.gemini import GeminiProvider, _supports_builtin_computer_use
     from waterdive_core.providers.ollama import OllamaProvider
 
-    # 1. gemini-3.1-flash-lite is registered and skips built-in computer_use tool.
+    # 1. Keyboard-only mode uses zero delay for fast speed and skips built-in mouse computer_use tool for all Gemini models.
+    assert ACTION_SPEED_DELAYS["fast"] == 0.0
     assert "gemini-3.1-flash-lite" in GEMINI_MODELS
     assert _supports_builtin_computer_use("gemini-3.1-flash-lite") is False
-    assert _supports_builtin_computer_use("gemini-3.5-flash-lite") is True
+    assert _supports_builtin_computer_use("gemini-3.5-flash-lite") is False
 
     prov = GeminiProvider(model="gemini-3.1-flash-lite", system_prompt="sys")
     assert prov._use_builtin_cu is False
@@ -975,18 +981,19 @@ def test_gemini_31_flash_lite_ollama_thinking_and_wayland_scale() -> None:
             sent_calls.append(kwargs)
             if "tools" in kwargs:
                 raise RuntimeError("Error code: 400 - {'error': {'message': 'Computer Use is not enabled for models/custom-lite'}}")
-            return {"id": "ix-fb", "output_text": '{"say": "Clicking B", "actions": [{"kind": "click", "x": 500, "y": 500}], "done": false}'}
+            return {"id": "ix-fb", "output_text": '{"say": "Pressing Enter", "actions": [{"kind": "key", "keys": ["enter"]}], "done": false}'}
 
     class _FakeClient:
         interactions = _FakeInteractions()
 
     prov2 = GeminiProvider(model="custom-lite", system_prompt="sys")
+    prov2._use_builtin_cu = True
     prov2._client = _FakeClient()
     frame = ScreenFrame(data=b"img", mime_type="image/jpeg", display_width=1000, display_height=1000, sent_width=1000, sent_height=1000)
     t = prov2.start_task("Solve math", frame)
     assert prov2._use_builtin_cu is False
     assert len(sent_calls) == 2 and "tools" not in sent_calls[1]
-    assert len(t.actions) == 1 and t.actions[0].kind == "click" and (t.actions[0].x, t.actions[0].y) == (500, 500)
+    assert len(t.actions) == 1 and t.actions[0].kind == "key" and t.actions[0].keys == ["enter"]
 
     # 2. Ollama qwen3.5:4b extracts JSON from `thinking` when `content` is empty.
     ol = OllamaProvider(model="qwen3.5:4b", system_prompt="sys")

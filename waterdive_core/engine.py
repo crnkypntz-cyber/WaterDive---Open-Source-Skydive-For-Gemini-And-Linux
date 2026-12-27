@@ -262,11 +262,31 @@ class WaterDiveEngine:
                         batch_results.append((action, res))
                         continue
 
-                    # Always show Skydive-style target highlight when coordinates/regions are present.
-                    if action.x is not None and action.y is not None:
-                        self._emit_annotate(action)
-                    elif action.region is not None:
-                        self._emit_annotate(action)
+                    # Strict keyboard-only mode: reject all mouse/pointer actions immediately.
+                    if action.kind in {
+                        "click",
+                        "double_click",
+                        "triple_click",
+                        "right_click",
+                        "middle_click",
+                        "move",
+                        "mouse_down",
+                        "mouse_up",
+                        "drag",
+                        "scroll",
+                        "cursor_position",
+                    }:
+                        msg = "Mouse input is disabled (keyboard-only mode). Use Tab, Shift+Tab, arrows, Space, Enter, Page_Down, or hotkeys instead."
+                        res = ActionResult(ok=False, message=msg, is_error=True)
+                        self._emit_log(f"[STEP {step_num}:SKIP] {action.kind} blocked (keyboard-only)")
+                        self._emit_action(action, res)
+                        batch_results.append((action, res))
+                        continue
+
+                    if action.kind == "type":
+                        # Never move/click mouse to focus before typing in keyboard-only mode.
+                        action.x = None
+                        action.y = None
 
                     decision, reason = classify_action_safety(
                         action,
@@ -321,7 +341,7 @@ class WaterDiveEngine:
 
                     if not res.ok:
                         batch_halted = True
-                    elif action.kind != "screenshot":
+                    elif action.kind != "screenshot" and self.config.step_delay_seconds > 0.0:
                         self._wait_interruptible(self.config.step_delay_seconds)
 
                 if not announced_text and pending_turn_text and not self._stop_event.is_set():

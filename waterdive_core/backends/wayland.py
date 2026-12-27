@@ -480,7 +480,7 @@ class WaylandBackend(DisplayBackend):
                     if not typed:
                         if self._ydotool:
                             try:
-                                self._run_ydotool("type", "--key-delay", "10", "--", action.text)
+                                self._run_ydotool("type", "--key-delay", "2", "--", action.text)
                             except subprocess.CalledProcessError:
                                 self._run_ydotool("type", "--", action.text)
                         elif self._dotool:

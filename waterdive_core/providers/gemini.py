@@ -20,8 +20,8 @@ _NON_BUILTIN_CU_MODELS: tuple[str, ...] = (
 
 
 def _supports_builtin_computer_use(model: str) -> bool:
-    low = (model or "").strip().lower()
-    return not any(low.startswith(prefix) for prefix in _NON_BUILTIN_CU_MODELS)
+    """WaterDive runs in keyboard-only mode; skip built-in mouse-centric computer_use tool."""
+    return False
 
 
 def _normalize_safety(raw: Any) -> tuple[str, str]:
