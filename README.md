@@ -4,12 +4,14 @@
 
 # WaterDive
 
-**WaterDive** is a free, lightweight, open-source Linux alternative to ChatGPT's **Skydive** app. It lets **Google Gemini**, **Anthropic Claude**, **Ollama**, or **any local OpenAI-compatible AI** (**Qwen**, **Gemma**, **gpt-oss**, Llama Vision, LM Studio, llama.cpp, vLLM) see your screen, explain what it is doing out loud, listen to your voice with a single tap of **Right Alt**, and control your **mouse and keyboard** on both **Wayland** and **X11** desktops.
+**WaterDive** is a free, lightweight, open-source Linux alternative to ChatGPT's **Skydive** app. It lets **Google Gemini**, **Anthropic Claude**, **Ollama**, or **any local OpenAI-compatible AI** (**Qwen**, **Gemma**, **gpt-oss**, Llama Vision, LM Studio, llama.cpp, vLLM) see your screen, explain what it is doing out loud, listen to your voice with a single tap of **Right Alt**, and control your **mouse and keyboard** on both **Wayland** and maybe **X11** desktops.
 
 > **TL;DR — Quick Controls**
 > - **Tap `Right Alt`** once to start talking, tap **`Right Alt`** again to send (works globally on Wayland & X11 with `evdev` + `input` group, or while the pill is focused without extra setup).
 > - **Click `Safe` → `LIVE`** (or pass `--live`) to let the AI actually move your mouse, click, drag, scroll, and type on your keyboard.
 > - **Press `Esc` twice** (within 1 second) or click **`Stop`** to halt immediately and silence speech.
+> - This is a beta software it can break your computer if you are not careful
+> - Your data on your screen is available while you are prompting never give AI sensitive personal info.
 
 ---
 
@@ -154,7 +156,8 @@ set -Ux YDOTOOL_SOCKET /run/user/(id -u)/.ydotool_socket
 Or export your Gemini key directly in **fish**:
 
 ```fish
-source .venv/bin/activate.fish
+python3 -m venv .venv
+source .venv/bin/activate (.fish)
 set -x GEMINI_API_KEY "your-key-here"
 python waterdive_ui.py
 ```
