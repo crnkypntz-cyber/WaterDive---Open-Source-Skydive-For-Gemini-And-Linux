@@ -15,6 +15,7 @@ from waterdive_core.audio import (
     detect_audio_input_available,
     detect_available_stt,
     detect_available_tts,
+    probe_local_stt,
 )
 from waterdive_core.backends import create_backend, detect_session_type
 from waterdive_core.config import GAME_MODE_PRESETS, parse_resolution
@@ -63,7 +64,9 @@ def build_parser(*, default_backend: str = "auto", include_prompt: bool = True, 
     parser.add_argument("--confirm", action="store_true", help="Prompt before executing mutating or sensitive actions.")
     parser.add_argument("--tts", choices=["auto", "piper", "espeak-ng", "spd-say", "festival", "gemini", "off"], default="auto", help="Text-to-speech engine.")
     parser.add_argument("--no-tts", action="store_true", help="Disable spoken AI output.")
-    parser.add_argument("--stt", choices=["auto", "direct", "gemini", "faster-whisper", "speech_recognition", "off"], default="auto", help="Speech-to-text engine (`direct` sends audio straight to Gemini with 0 extra round-trip).")
+    parser.add_argument("--stt", choices=["auto", "direct", "gemini", "local", "faster-whisper", "off"], default="auto", help="Speech-to-text engine (`direct` sends audio straight to Gemini; `local` uses --stt-url).")
+    parser.add_argument("--stt-url", default="", help="Local OpenAI-compatible STT URL (e.g. http://127.0.0.1:8080/v1/audio/transcriptions).")
+    parser.add_argument("--stt-model", default="", help="Model name for local STT URL endpoint (default: whisper-1).")
     parser.add_argument("--ptt-key", default=None, help="Tap-to-speak hotkey (default: right_alt; also left_alt, right_ctrl, f9, scroll_lock, pause, insert, off).")
     parser.add_argument("--piper-model", default="", help="Path to optional Piper .onnx voice model.")
     parser.add_argument("--voice", action="store_true", help="Record prompt from microphone instead of typing.")
@@ -113,6 +116,10 @@ def args_to_config(args: argparse.Namespace) -> Config:
         kwargs["api_base"] = args.base_url
     if args.api_key:
         kwargs["api_key"] = args.api_key
+    if args.stt_url:
+        kwargs["stt_url"] = args.stt_url
+    if args.stt_model:
+        kwargs["stt_model"] = args.stt_model
     if args.piper_model:
         kwargs["piper_model"] = args.piper_model
     if args.ptt_key is not None:
@@ -126,21 +133,24 @@ def print_doctor(config: Config) -> None:
     pstat = provider_status()
     ol = probe_ollama(config.api_base if config.provider == "ollama" else None, timeout=0.6)
     loc = probe_local_endpoint(config.api_base if config.provider == "local" else None, timeout=0.6)
+    stt_probe = probe_local_stt(config.stt_url, timeout=0.6)
     caps = backend.capabilities()
+    steps_label = "unlimited" if config.game_mode != "off" else str(config.max_steps)
     print(f"WaterDive v{__version__}")
     print(f"  Session detected : {session}")
     print(f"  Active backend   : {caps}")
     print(f"  Mode             : {'DRY-RUN (no OS input)' if config.dry_run else ('LIVE + CONFIRM' if config.confirm else 'LIVE (auto mouse/keyboard)')}")
-    print(f"  Game mode        : {config.game_mode} (max screenshot {config.max_image_width}x{config.max_image_height}, q={config.jpeg_quality})")
+    print(f"  Game mode        : {config.game_mode} (max screenshot {config.max_image_width}x{config.max_image_height}, q={config.jpeg_quality}, steps={steps_label})")
     print(f"  Gemini           : sdk={'yes' if pstat['gemini']['sdk'] else 'no'}, key={'yes' if pstat['gemini']['api_key'] else 'no'}")
     print(f"  Claude           : sdk={'yes' if pstat['claude']['sdk'] else 'no'}, key={'yes' if pstat['claude']['api_key'] else 'no'}")
     ol_models = f" ({', '.join(ol['models'][:4])})" if ol["models"] else ""
     print(f"  Ollama           : {'online' if ol['reachable'] else 'offline'} at {ol['host']}{ol_models}")
     loc_models = f" ({', '.join(loc['models'][:4])})" if loc["models"] else ""
     print(f"  Local OpenAI API : {'online' if loc['reachable'] else 'offline'} at {loc['base_url']}{loc_models}")
+    print(f"  Local STT URL    : {'online' if stt_probe['reachable'] else 'offline'} at {stt_probe['url']}")
     print(f"  Mic input        : {'ready' if detect_audio_input_available() else 'missing (pip install sounddevice numpy)'}")
     print(f"  Tap-to-speak key : {ptt_key_label(config.ptt_key)} ({detect_global_hotkey_support()})")
-    print(f"  STT engine       : {detect_available_stt()}")
+    print(f"  STT engine       : {detect_available_stt(stt_url=config.stt_url)}")
     print(f"  TTS engine       : {detect_available_tts()}")
 
 
@@ -169,7 +179,12 @@ def run_cli(config: Config, prompt: str | None, *, voice: bool = False, record_s
             audio_bytes = wav_bytes
             prompt = prompt or ""
         else:
-            transcriber = SpeechTranscriber(engine=config.stt_engine)
+            transcriber = SpeechTranscriber(
+                engine=config.stt_engine,
+                url=config.stt_url,
+                model=config.stt_model,
+                api_key=config.stt_api_key,
+            )
             prompt = transcriber.transcribe(wav_bytes)
             print(f"Heard: {prompt}")
             if not prompt:

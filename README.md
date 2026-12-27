@@ -383,11 +383,11 @@ The default tap-to-speak hotkey is **`Right Alt`** (`right_alt` / Linux evdev `K
 
 | Option | Weight | Requirements | Notes |
 | --- | --- | --- | --- |
-| **`auto`** *(default)* | Light | Best available | Sends audio **straight to Gemini** when Gemini is active (0 extra round-trip!); otherwise uses fast `gemini-3.5-flash-lite` STT → `faster-whisper` → `speech_recognition` |
+| **`auto`** *(default)* | Light | Best available | Uses `local` if `WATERDIVE_STT_URL` is set; otherwise sends audio **straight to Gemini** (0 extra round-trip!) → `gemini-3.5-flash-lite` STT → `faster-whisper` |
 | **`direct`** | Zero local ML | `provider=gemini` | Attaches raw mic WAV audio directly inside the Gemini Interactions call alongside the screenshot |
+| **`local`** | Zero pip deps | Local server URL | Posts WAV audio to any OpenAI-compatible `/v1/audio/transcriptions` endpoint (`whisper.cpp` server, Speaches / `faster-whisper-server`, LocalAI, vLLM) via `WATERDIVE_STT_URL` / `--stt-url` |
 | **`gemini`** | Zero local ML | `GEMINI_API_KEY` | Fast transcription using **`gemini-3.5-flash-lite`** (works even when Claude or Ollama drives the desktop!) |
 | **`faster-whisper`** | Medium (CPU) | `pip install faster-whisper` | 100% offline transcription (`WATERDIVE_WHISPER_MODEL=tiny.en`) |
-| **`speech_recognition`** | Light | `pip install SpeechRecognition` | Fallback wrapper |
 | **`off`** | None | — | Typing only |
 
 ### Text-to-Speech (`WATERDIVE_TTS_ENGINE` / `--tts`)
@@ -413,8 +413,8 @@ The default tap-to-speak hotkey is **`Right Alt`** (`right_alt` / Linux evdev `K
 - **`Mic` / `Rec` + Level Bar** (or tap **`Right Alt`**).
 - **`Safe` / `LIVE`** button to toggle real mouse & keyboard control.
 - **`Speak` / `Muted`** toggle for spoken AI output.
-- **`Go` / `Stop`** (`Esc×2` also triggers emergency stop).
-- **`▴` Drawer:** Expands upward with Provider (`gemini`, `claude`, `ollama`, `local`, `mock`), Model, **Local URL** (shown for `ollama` / `local`), Backend, Speed, Monitor, Max steps, TTS, STT (`auto`, `direct`, `gemini`, `faster-whisper`, `speech_recognition`, `off`), Tap key, Dry-run, Confirm actions, On-screen overlay, Clear marks, and live logs.
+- **`Go` / `Stop`** (`Esc×2` also triggers emergency stop immediately — cancels pending STT, stops TTS/recorder, clears overlay, and ignores late callbacks).
+- **`▴` Drawer:** Expands upward with Provider (`gemini`, `claude`, `ollama`, `local`, `mock`), Model, **Local URL** (shown for `ollama` / `local`), Backend, Speed, Monitor, Max steps, TTS, STT (`auto`, `direct`, `gemini`, `local`, `faster-whisper`, `off`), **STT URL** (shown for `local`), Tap key, Dry-run, Confirm actions, On-screen overlay, Game mode (`off`, `snake`, `game`, `fps` — unlimited steps & ultra-fast capture), Clear marks, and live logs.
 
 ---
 
@@ -450,15 +450,17 @@ python waterdive_x11.py "Open browser" --cli --live --confirm
 | `--api-key` | `""` | Optional bearer token for local OpenAI-compatible servers |
 | `--backend` | `auto` | `auto`, `wayland`, `x11`, or `mock` |
 | `--monitor` | `1` | Target monitor index (1-based) |
-| `--max-steps` | `20` | Maximum AI turns per task |
+| `--max-steps` | `20` | Maximum AI turns per task *(ignored / unlimited in Game Mode)* |
 | `--image` | *(none)* | Static PNG/JPG for safe offline testing |
 | `--speed` | `balanced` | `deliberate`, `balanced`, or `fast` |
-| `--game-mode` | `off` | Low-res fast mode for games: `snake` (`320×180`), `game` (`480×270`), `fps` (`640×360` for Minecraft/Counter-Strike) |
+| `--game-mode` | `off` | Low-res fast mode for games (no step limit, fast real-time screenshots, no input confirms): `snake` (`320×180`), `game` (`480×270`), `fps` (`640×360` for Minecraft/Counter-Strike) |
 | `--resolution` | *(preset)* | Custom screenshot cap (e.g. `--resolution 320x180` or `480x270`) |
 | `--live` | off (dry-run) | Enable real OS mouse & keyboard control |
 | `--confirm` | off in live CLI / on in GUI | Ask before executing mutating/sensitive actions |
 | `--tts` / `--no-tts` | `auto` | Choose or disable spoken AI output |
-| `--stt` | `auto` | `auto`, `gemini`, `faster-whisper`, `speech_recognition`, `off` |
+| `--stt` | `auto` | `auto`, `direct`, `gemini`, `local`, `faster-whisper`, `off` |
+| `--stt-url` | *(default local)* | OpenAI-compatible STT URL (e.g. `http://127.0.0.1:8080/v1/audio/transcriptions`) |
+| `--stt-model` | `whisper-1` | Model name for local STT URL endpoint |
 | `--ptt-key` | `right_alt` | Tap-to-speak hotkey (`right_alt`, `left_alt`, `right_ctrl`, `f8`–`f12`, `scroll_lock`, `pause`, `insert`, `off`) |
 | `--piper-model` | *(none)* | Path to local `.onnx` Piper voice file |
 | `--voice` / `--record-seconds` | off / `5.0` | Record CLI prompt from mic |
@@ -495,7 +497,10 @@ python waterdive_x11.py "Open browser" --cli --live --confirm
 | `WATERDIVE_TTS_ENGINE` | `auto` | Default TTS engine |
 | `WATERDIVE_GEMINI_TTS_MODEL` | `gemini-3.8-flash-tts` | Gemini Cloud TTS model |
 | `WATERDIVE_GEMINI_VOICE` | `Kore` | Gemini Cloud TTS voice |
-| `WATERDIVE_STT_ENGINE` | `auto` | Default STT engine (`auto`, `direct`, `gemini`, `faster-whisper`, `speech_recognition`, `off`) |
+| `WATERDIVE_STT_ENGINE` | `auto` | Default STT engine (`auto`, `direct`, `gemini`, `local`, `faster-whisper`, `off`) |
+| `WATERDIVE_STT_URL` | `http://127.0.0.1:8080/v1/audio/transcriptions` | Local OpenAI-compatible STT URL |
+| `WATERDIVE_STT_MODEL` | `whisper-1` | Model name sent to local STT URL |
+| `WATERDIVE_STT_API_KEY` | `""` | Optional bearer token for local STT URL |
 | `WATERDIVE_GEMINI_STT_MODEL` | `gemini-3.5-flash-lite` | Fast Gemini STT model |
 | `WATERDIVE_WHISPER_MODEL` | `tiny.en` | Local `faster-whisper` model size |
 | `WATERDIVE_PTT_KEY` | `right_alt` | Default tap-to-speak hotkey |

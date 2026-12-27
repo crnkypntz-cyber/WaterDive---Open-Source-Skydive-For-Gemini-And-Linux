@@ -530,3 +530,169 @@ def test_cli_check_and_mock_run(capsys) -> None:
     assert rc2 == 0
     out2 = capsys.readouterr().out
     assert "Mock demo completed" in out2
+
+
+def test_local_url_stt_normalization_multipart_and_request() -> None:
+    import json
+    from waterdive_core.audio import SpeechTranscriber, _encode_multipart_audio, normalize_stt_url
+
+    assert normalize_stt_url("http://127.0.0.1:8080") == "http://127.0.0.1:8080/v1/audio/transcriptions"
+    assert normalize_stt_url("http://127.0.0.1:8080/v1") == "http://127.0.0.1:8080/v1/audio/transcriptions"
+    assert normalize_stt_url("http://127.0.0.1:8080/v1/audio/transcriptions") == "http://127.0.0.1:8080/v1/audio/transcriptions"
+
+    body, ctype = _encode_multipart_audio(b"RIFFWAVE", model="whisper-1")
+    assert ctype.startswith("multipart/form-data; boundary=")
+    assert b'name="model"' in body and b"whisper-1" in body and b"RIFFWAVE" in body
+
+    captured: dict[str, object] = {}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps({"text": "  open terminal  "}).encode("utf-8")
+
+    def fake_urlopen(req, timeout=30.0):
+        captured["url"] = req.full_url
+        captured["auth"] = req.get_header("Authorization")
+        captured["content_type"] = req.get_header("Content-type")
+        captured["data"] = req.data
+        return _FakeResp()
+
+    st = SpeechTranscriber(engine="local", url="http://127.0.0.1:9000", model="whisper-large", api_key="secret-k")
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        text = st.transcribe(b"RIFFFAKEWAV")
+
+    assert text == "open terminal"
+    assert captured["url"] == "http://127.0.0.1:9000/v1/audio/transcriptions"
+    assert captured["auth"] == "Bearer secret-k"
+    assert str(captured["content_type"]).startswith("multipart/form-data; boundary=")
+    assert b"whisper-large" in bytes(captured["data"])
+
+
+def test_immediate_stop_and_game_mode_unlimited_steps(tmp_path: Path) -> None:
+    import threading
+    import time
+    from waterdive_core.providers.base import ProviderTurn
+
+    # 1. wait action honors stop_event and returns immediately instead of sleeping full duration.
+    ev = threading.Event()
+    ev.set()
+    t0 = time.monotonic()
+    res = MockBackend().execute(Action(kind="wait", seconds=5.0), dry_run=False, stop_event=ev)
+    assert (not res.ok) and "stopped" in res.message and (time.monotonic() - t0) < 0.5
+
+    # 2. Game Mode ignores max_steps=1 and keeps stepping until turn.done.
+    class MultiStepProvider(MockProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def start_task(self, prompt: str, frame: ScreenFrame, **kwargs):
+            self.calls += 1
+            return ProviderTurn(text="step 1", actions=[Action(kind="key", keys=["w"])], done=False)
+
+        def continue_task(self, actions_and_results, frame: ScreenFrame, *, user_steer=None):
+            self.calls += 1
+            done = self.calls >= 3
+            return ProviderTurn(text=f"step {self.calls}", actions=[Action(kind="screenshot")] if not done else [], done=done)
+
+    logs: list[str] = []
+    prov = MultiStepProvider()
+    cfg = Config(
+        provider="mock",
+        display_backend="mock",
+        tts_enabled=False,
+        dry_run=True,
+        game_mode="snake",
+        max_steps=1,
+        audit_log=str(tmp_path / "game_unlimited.jsonl"),
+        action_speed="fast",
+    )
+    engine = WaterDiveEngine(cfg, backend=MockBackend(max_width=320, max_height=180, fast_resize=True), provider=prov, on_log=logs.append)
+    try:
+        engine.run("Play snake")
+    finally:
+        engine.close()
+
+    assert prov.calls == 3
+    assert any("steps=unlimited" in line for line in logs)
+
+    # 3. engine.stop() halts a running game-mode loop immediately without speaking/erroring.
+    class InfiniteProvider(MockProvider):
+        def __init__(self, eng_ref: list[WaterDiveEngine]) -> None:
+            super().__init__()
+            self.calls = 0
+            self.eng_ref = eng_ref
+
+        def start_task(self, prompt: str, frame: ScreenFrame, **kwargs):
+            self.calls += 1
+            return ProviderTurn(text="running", actions=[Action(kind="key", keys=["d"])], done=False)
+
+        def continue_task(self, actions_and_results, frame: ScreenFrame, *, user_steer=None):
+            self.calls += 1
+            if self.calls == 2:
+                self.eng_ref[0].stop()
+            return ProviderTurn(text="should not run after stop", actions=[Action(kind="key", keys=["d"])], done=False)
+
+    eng_ref: list[WaterDiveEngine] = []
+    inf_prov = InfiniteProvider(eng_ref)
+    stop_logs: list[str] = []
+    eng2 = WaterDiveEngine(cfg, backend=MockBackend(max_width=320, max_height=180, fast_resize=True), provider=inf_prov, on_log=stop_logs.append)
+    eng_ref.append(eng2)
+    try:
+        eng2.run("Run until stop")
+    finally:
+        eng2.close()
+
+    assert inf_prov.calls == 2
+    assert not any("[ERROR]" in line for line in stop_logs)
+
+
+def test_wayland_fast_grim_stdout_and_cached_output() -> None:
+    import io
+    import os
+    import subprocess
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (10, 20, 30)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    wl = WaylandBackend()
+    wl._grim = "/usr/bin/grim"
+    wl._hyprctl = "/usr/bin/hyprctl"
+    wl._swaymsg = None
+
+    grim_cmds: list[list[str]] = []
+    hypr_calls = 0
+
+    def fake_check_output(cmd, **kwargs):
+        nonlocal hypr_calls
+        if cmd[0] == "/usr/bin/hyprctl":
+            hypr_calls += 1
+            return '[{"name": "DP-1", "focused": true}]'
+        raise AssertionError(f"Unexpected check_output cmd: {cmd}")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "/usr/bin/grim":
+            grim_cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=png_bytes)
+        raise AssertionError(f"Unexpected run cmd: {cmd}")
+
+    with (
+        patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test-sig"}, clear=False),
+        patch("subprocess.check_output", side_effect=fake_check_output),
+        patch("subprocess.run", side_effect=fake_run),
+    ):
+        wl.capture_image()
+        wl.capture_image()
+
+    assert hypr_calls == 1
+    assert len(grim_cmds) == 2
+    assert grim_cmds[0] == ["/usr/bin/grim", "-o", "DP-1", "-t", "png", "-l", "0", "-"]
+

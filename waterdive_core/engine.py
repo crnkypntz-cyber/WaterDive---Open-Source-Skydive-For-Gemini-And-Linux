@@ -151,7 +151,9 @@ class WaterDiveEngine:
         final_text = ""
 
         mode = "DRY-RUN" if self.config.dry_run else ("LIVE+CONFIRM" if self.config.confirm else "LIVE")
-        gm_tag = f" game={self.config.game_mode}" if self.config.game_mode != "off" else ""
+        in_game_mode = self.config.game_mode != "off"
+        unlimited_steps = in_game_mode
+        gm_tag = f" game={self.config.game_mode} steps=unlimited" if in_game_mode else ""
         self._emit_log(
             f"[START] provider={self.provider.name} model={self.provider.model} "
             f"backend={self.backend.name} mode={mode} speed={self.config.action_speed} "
@@ -167,6 +169,8 @@ class WaterDiveEngine:
                 "backend": self.backend.name,
                 "dry_run": self.config.dry_run,
                 "confirm": self.config.confirm,
+                "game_mode": self.config.game_mode,
+                "unlimited_steps": unlimited_steps,
                 "direct_audio": bool(audio_bytes),
             },
         )
@@ -176,12 +180,17 @@ class WaterDiveEngine:
             # Gemini Computer Use strictly requires image/png in function_result responses.
             prefer_jpeg = self.provider.name != "gemini"
             frame = self.backend.capture(prefer_jpeg=prefer_jpeg)
+            if self._stop_event.is_set():
+                self._emit_log("[STOPPED] Halted by user.")
+                return final_text
             if audio_bytes and self.provider.name == "gemini":
                 turn = self.provider.start_task(prompt, frame, audio_bytes=audio_bytes, audio_mime=audio_mime)
             else:
                 turn = self.provider.start_task(prompt, frame)
 
-            for step_num in range(1, self.config.max_steps + 1):
+            step_num = 0
+            while unlimited_steps or step_num < self.config.max_steps:
+                step_num += 1
                 if self._stop_event.is_set():
                     self._emit_log("[STOPPED] Halted by user.")
                     self.audit.log("task_stopped", {"step": step_num})
@@ -192,8 +201,13 @@ class WaterDiveEngine:
                     self._emit_text(turn.text)
                     self._emit_log(f"[AI] {turn.text}")
                     self.audit.log("assistant_text", {"step": step_num, "text": turn.text})
-                    if self.config.tts_enabled:
+                    if self.config.tts_enabled and not self._stop_event.is_set():
                         self.tts.speak(turn.text, interrupt=False)
+
+                if self._stop_event.is_set():
+                    self._emit_log("[STOPPED] Halted by user.")
+                    self.audit.log("task_stopped", {"step": step_num})
+                    break
 
                 if turn.done or not turn.actions:
                     self._emit_log(f"[DONE] Completed in {step_num} step(s).")
@@ -220,7 +234,6 @@ class WaterDiveEngine:
                     elif action.region is not None:
                         self._emit_annotate(action)
 
-                    in_game_mode = self.config.game_mode != "off"
                     decision, reason = classify_action_safety(
                         action,
                         always_confirm_mutating=(not self.config.dry_run and self.config.confirm and not in_game_mode),
@@ -244,12 +257,16 @@ class WaterDiveEngine:
                             batch_results.append((action, res))
                             continue
 
-                    if self.config.tts_enabled and self.config.narrate_actions and not turn.text:
+                    if self._stop_event.is_set():
+                        batch_halted = True
+                        break
+
+                    if self.config.tts_enabled and self.config.narrate_actions and not turn.text and not self._stop_event.is_set():
                         spoken = action.spoken_summary()
                         if spoken:
                             self.tts.speak(spoken, interrupt=False)
 
-                    res = self.backend.execute(action, dry_run=self.config.dry_run)
+                    res = self.backend.execute(action, dry_run=self.config.dry_run, stop_event=self._stop_event)
                     tag = "OK" if res.ok else "ERR"
                     self._emit_log(f"[STEP {step_num}:{tag}] {res.message}")
                     self.audit.log(
@@ -262,13 +279,15 @@ class WaterDiveEngine:
 
                     if not res.ok:
                         batch_halted = True
-                    else:
+                    elif action.kind != "screenshot":
                         self._wait_interruptible(self.config.step_delay_seconds)
 
                 if self._stop_event.is_set():
+                    self._emit_log("[STOPPED] Halted by user.")
+                    self.audit.log("task_stopped", {"step": step_num})
                     break
 
-                if step_num >= self.config.max_steps:
+                if not unlimited_steps and step_num >= self.config.max_steps:
                     msg = f"Reached max step limit ({self.config.max_steps})."
                     self._emit_log(f"[LIMIT] {msg}")
                     self.audit.log("max_steps_reached", {"max_steps": self.config.max_steps})
@@ -278,11 +297,17 @@ class WaterDiveEngine:
 
                 self._emit_state("thinking")
                 frame = self.backend.capture(prefer_jpeg=prefer_jpeg)
+                if self._stop_event.is_set():
+                    self._emit_log("[STOPPED] Halted by user.")
+                    break
                 steer = self._drain_steer()
                 turn = self.provider.continue_task(batch_results, frame, user_steer=steer)
 
             return final_text
         except Exception as exc:
+            if self._stop_event.is_set():
+                self._emit_log("[STOPPED] Halted by user.")
+                return final_text
             err = f"Error: {exc}"
             self._emit_log(f"[ERROR] {err}")
             self.audit.log("task_error", {"error": str(exc)})

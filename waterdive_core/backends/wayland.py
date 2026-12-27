@@ -92,6 +92,8 @@ class WaylandBackend(DisplayBackend):
         self._dotool = shutil.which("dotool")
         self._hyprctl = shutil.which("hyprctl")
         self._swaymsg = shutil.which("swaymsg")
+        self._cached_output: str | None = None
+        self._output_probed = False
 
     def _detect_compositor(self) -> str:
         if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -106,19 +108,24 @@ class WaylandBackend(DisplayBackend):
         return desktop or "wayland"
 
     def _select_wlroots_output(self) -> str | None:
-        """Pick the target monitor output name on Hyprland/Sway when monitor > 0."""
+        """Pick and cache the target monitor output name on Hyprland/Sway."""
+        if self._output_probed:
+            return self._cached_output
+        self._output_probed = True
         try:
             if self._hyprctl and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
                 data = json.loads(subprocess.check_output([self._hyprctl, "monitors", "-j"], text=True, timeout=3))
                 if data:
                     idx = min(len(data) - 1, max(0, self.monitor - 1))
-                    return str(data[idx].get("name", "")) or None
+                    self._cached_output = str(data[idx].get("name", "")) or None
+                    return self._cached_output
             if self._swaymsg and os.environ.get("SWAYSOCK"):
                 data = json.loads(subprocess.check_output([self._swaymsg, "-t", "get_outputs"], text=True, timeout=3))
                 active = [o for o in data if o.get("active")]
                 if active:
                     idx = min(len(active) - 1, max(0, self.monitor - 1))
-                    return str(active[idx].get("name", "")) or None
+                    self._cached_output = str(active[idx].get("name", "")) or None
+                    return self._cached_output
         except Exception:
             pass
         return None
@@ -155,7 +162,28 @@ class WaylandBackend(DisplayBackend):
         }
 
     def capture_image(self) -> Image.Image:
+        import io
+
         pil_image = require_pil()
+        if self._grim:
+            output = self._select_wlroots_output()
+            base_cmd = [self._grim]
+            if output:
+                base_cmd.extend(["-o", output])
+            # Fast zero-disk path: uncompressed PNG level 0 straight to stdout for real-time games.
+            try:
+                proc = subprocess.run(
+                    [*base_cmd, "-t", "png", "-l", "0", "-"],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                if proc.stdout:
+                    return pil_image.open(io.BytesIO(proc.stdout)).convert("RGB")
+            except Exception:
+                pass
+
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
             tmp = tf.name
         try:

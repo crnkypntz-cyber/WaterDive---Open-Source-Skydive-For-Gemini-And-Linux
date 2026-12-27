@@ -72,6 +72,7 @@ class X11Backend(DisplayBackend):
         self._xdotool = shutil.which("xdotool")
         self._scrot = shutil.which("scrot")
         self._import = shutil.which("import")
+        self._mss: Any = None
 
     def capabilities(self) -> dict[str, Any]:
         has_mss = False
@@ -90,16 +91,22 @@ class X11Backend(DisplayBackend):
 
     def capture_image(self) -> Image.Image:
         pil_image = require_pil()
-        # Fast path: mss
+        # Fast path: reuse mss instance across frames (avoids X11 reconnect overhead in Game Mode).
         try:
             import mss
 
-            with mss.mss() as sct:
-                idx = self.monitor if self.monitor < len(sct.monitors) else 1
-                shot = sct.grab(sct.monitors[idx])
-                return pil_image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            if self._mss is None:
+                self._mss = mss.mss()
+            idx = self.monitor if self.monitor < len(self._mss.monitors) else 1
+            shot = self._mss.grab(self._mss.monitors[idx])
+            return pil_image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         except Exception:
-            pass
+            if self._mss is not None:
+                try:
+                    self._mss.close()
+                except Exception:
+                    pass
+                self._mss = None
 
         # Fallback: scrot or ImageMagick import
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:

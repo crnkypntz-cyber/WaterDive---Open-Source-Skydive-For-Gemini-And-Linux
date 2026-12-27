@@ -40,8 +40,41 @@ def detect_audio_input_available() -> bool:
         return False
 
 
-def detect_available_stt(*, has_gemini_key: bool | None = None) -> str:
-    """Pick the lightest available speech-to-text engine."""
+def normalize_stt_url(raw_url: str | None) -> str:
+    """Normalize a local STT base URL or full endpoint to /v1/audio/transcriptions."""
+    base = (raw_url or os.environ.get("WATERDIVE_STT_URL") or "http://127.0.0.1:8080/v1/audio/transcriptions").strip().rstrip("/")
+    if base.endswith("/audio/transcriptions"):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}/audio/transcriptions"
+    return f"{base}/v1/audio/transcriptions"
+
+
+def probe_local_stt(url: str | None = None, timeout: float = 0.8) -> dict[str, object]:
+    """Quickly check if a local STT HTTP server is reachable."""
+    import urllib.error
+    import urllib.request
+
+    endpoint = normalize_stt_url(url)
+    # Try /models on the same host prefix first (lightweight GET).
+    models_url = endpoint.replace("/audio/transcriptions", "/models")
+    try:
+        req = urllib.request.Request(models_url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout):
+            return {"reachable": True, "url": endpoint}
+    except urllib.error.HTTPError as exc:
+        # Any HTTP response (even 404/405) proves the server is up and listening.
+        if exc.code < 500:
+            return {"reachable": True, "url": endpoint}
+    except Exception:
+        pass
+    return {"reachable": False, "url": endpoint}
+
+
+def detect_available_stt(*, has_gemini_key: bool | None = None, stt_url: str | None = None) -> str:
+    """Pick the best available speech-to-text engine (local URL -> gemini -> faster-whisper)."""
+    if os.environ.get("WATERDIVE_STT_URL"):
+        return "local"
     if has_gemini_key is None:
         has_gemini_key = bool(os.environ.get("GEMINI_API_KEY"))
     if has_gemini_key:
@@ -57,12 +90,8 @@ def detect_available_stt(*, has_gemini_key: bool | None = None) -> str:
         return "faster-whisper"
     except Exception:
         pass
-    try:
-        import speech_recognition  # noqa: F401
-
-        return "speech_recognition"
-    except Exception:
-        pass
+    if stt_url:
+        return "local"
     return "off"
 
 
@@ -378,17 +407,53 @@ class MicRecorder:
         return wav_bytes
 
 
-class SpeechTranscriber:
-    """Lightweight speech-to-text router (Gemini audio -> faster-whisper -> SpeechRecognition)."""
+def _encode_multipart_audio(
+    wav_bytes: bytes,
+    *,
+    model: str = "whisper-1",
+    filename: str = "audio.wav",
+    boundary: str = "----WaterDiveAudioBoundary7f3a",
+) -> tuple[bytes, str]:
+    """Build a minimal multipart/form-data body using only stdlib bytes."""
+    parts: list[bytes] = []
+    # model field
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="model"\r\n\r\n'
+        f"{model}\r\n".encode("utf-8")
+    )
+    # file field
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: audio/wav\r\n\r\n".encode("utf-8")
+    )
+    parts.append(wav_bytes)
+    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
-    def __init__(self, engine: str = "auto") -> None:
+
+class SpeechTranscriber:
+    """Lightweight speech-to-text router (local URL -> Gemini 3.5 Flash-Lite -> faster-whisper)."""
+
+    def __init__(
+        self,
+        engine: str = "auto",
+        *,
+        url: str = "",
+        model: str = "",
+        api_key: str = "",
+    ) -> None:
         self.engine = engine.strip().lower() or "auto"
+        self.url = url or os.environ.get("WATERDIVE_STT_URL", "")
+        self.model = model or os.environ.get("WATERDIVE_STT_MODEL", "whisper-1")
+        self.api_key = api_key or os.environ.get("WATERDIVE_STT_API_KEY", "")
         self._whisper_model = None
 
     @property
     def active_engine(self) -> str:
         if self.engine == "auto":
-            return detect_available_stt()
+            return detect_available_stt(stt_url=self.url or None)
         return self.engine
 
     def transcribe(self, wav_bytes: bytes) -> str:
@@ -396,16 +461,54 @@ class SpeechTranscriber:
         if not wav_bytes:
             return ""
         eng = self.active_engine
+        if eng in {"local", "local-url"}:
+            return self._transcribe_local_url(wav_bytes)
         if eng == "gemini":
             return self._transcribe_gemini(wav_bytes)
         if eng == "faster-whisper":
             return self._transcribe_faster_whisper(wav_bytes)
-        if eng == "speech_recognition":
-            return self._transcribe_sr(wav_bytes)
         raise RuntimeError(
-            "No STT engine is configured. Set GEMINI_API_KEY (recommended, zero local weight) "
-            "or install optional `faster-whisper` / `SpeechRecognition`."
+            "No STT engine is configured. Set WATERDIVE_STT_URL to your local transcription server "
+            "(e.g. whisper.cpp / Speaches / LocalAI), set GEMINI_API_KEY, or install `faster-whisper`."
         )
+
+    def _transcribe_local_url(self, wav_bytes: bytes) -> str:
+        import json
+        import urllib.error
+        import urllib.request
+
+        endpoint = normalize_stt_url(self.url)
+        body, content_type = _encode_multipart_audio(wav_bytes, model=self.model)
+        headers = {
+            "Content-Type": content_type,
+            "Accept": "application/json",
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            raise RuntimeError(f"Local STT HTTP {exc.code} from {endpoint}: {err_body or exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f"Could not reach local STT server at {endpoint} ({exc.reason}). "
+                "Start your local Whisper/transcription server or check WATERDIVE_STT_URL."
+            ) from exc
+
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return str(data.get("text") or "").strip()
+        except Exception:
+            pass
+        return raw
 
     def _transcribe_gemini(self, wav_bytes: bytes) -> str:
         from google import genai
@@ -436,11 +539,3 @@ class SpeechTranscriber:
             return " ".join(seg.text.strip() for seg in segments).strip()
         finally:
             Path(tmp).unlink(missing_ok=True)
-
-    def _transcribe_sr(self, wav_bytes: bytes) -> str:
-        import speech_recognition as sr
-
-        recognizer = sr.Recognizer()
-        with sr.AudioFile(io.BytesIO(wav_bytes)) as source:
-            audio_data = recognizer.record(source)
-        return recognizer.recognize_google(audio_data).strip()

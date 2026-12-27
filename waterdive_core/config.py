@@ -38,6 +38,8 @@ LOCAL_MODELS: tuple[str, ...] = (
 
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:1234/v1"
+DEFAULT_LOCAL_STT_URL = "http://127.0.0.1:8080/v1/audio/transcriptions"
+DEFAULT_LOCAL_STT_MODEL = "whisper-1"
 
 ACTION_SPEED_DELAYS: dict[str, float] = {
     "deliberate": 0.90,
@@ -105,6 +107,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "- NEVER submit payments, permanently delete important files, run destructive shell commands, "
     "send external emails/messages, create accounts, or modify system security settings without "
     "explicitly stating what you plan to do so the user can confirm.\n"
+    "- In Game Mode, WaterDive captures low-res frames continuously with NO step limit until the "
+    "user presses Stop — call screenshot freely whenever you need an instant fresh frame of a moving "
+    "game canvas.\n"
     "- If an action fails or the screen didn't change as expected, diagnose what happened from the "
     "new screenshot and adapt instead of blindly repeating the same action.\n"
     "- When the user's goal is completely done (or blocked and requires human help), stop issuing "
@@ -204,6 +209,13 @@ class Config:
     tts_engine: str = field(default_factory=lambda: os.environ.get("WATERDIVE_TTS_ENGINE", "auto").lower())
     piper_model: str = field(default_factory=lambda: os.environ.get("WATERDIVE_PIPER_MODEL", ""))
     stt_engine: str = field(default_factory=lambda: os.environ.get("WATERDIVE_STT_ENGINE", "auto").lower())
+    stt_url: str = field(
+        default_factory=lambda: os.environ.get("WATERDIVE_STT_URL", DEFAULT_LOCAL_STT_URL)
+    )
+    stt_model: str = field(
+        default_factory=lambda: os.environ.get("WATERDIVE_STT_MODEL", DEFAULT_LOCAL_STT_MODEL)
+    )
+    stt_api_key: str = field(default_factory=lambda: os.environ.get("WATERDIVE_STT_API_KEY", ""))
     ptt_key: str = field(default_factory=lambda: os.environ.get("WATERDIVE_PTT_KEY", "right_alt").lower())
     overlay_enabled: bool = True
     narrate_actions: bool = True

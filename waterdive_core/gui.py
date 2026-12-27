@@ -229,6 +229,7 @@ class WaterDiveWindow(QWidget):
         self.config = config
         self._drag_offset: QPoint | None = None
         self._last_esc_ts = 0.0
+        self._task_gen = 0
         self._worker: threading.Thread | None = None
         self._engine: WaterDiveEngine | None = None
         self._confirm_event = threading.Event()
@@ -256,7 +257,12 @@ class WaterDiveWindow(QWidget):
             on_speaking_change=lambda speaking: self._bridge.state_sig.emit("speaking" if speaking else "idle"),
         )
         self.recorder = MicRecorder(on_level=lambda lvl: self._bridge.level_sig.emit(int(lvl * 100)))
-        self.transcriber = SpeechTranscriber(engine=config.stt_engine)
+        self.transcriber = SpeechTranscriber(
+            engine=config.stt_engine,
+            url=config.stt_url,
+            model=config.stt_model,
+            api_key=config.stt_api_key,
+        )
         self.overlay = AnnotationOverlay(monitor_index=config.monitor)
 
         self.setWindowTitle("WaterDive")
@@ -466,7 +472,7 @@ class WaterDiveWindow(QWidget):
 
         row2.addWidget(QLabel("STT:"))
         self.stt_cb = QComboBox()
-        self.stt_cb.addItems(["auto", "direct", "gemini", "faster-whisper", "speech_recognition", "off"])
+        self.stt_cb.addItems(["auto", "direct", "gemini", "local", "faster-whisper", "off"])
         self.stt_cb.setCurrentText(self.config.stt_engine)
         self.stt_cb.currentTextChanged.connect(self._on_stt_engine_changed)
         row2.addWidget(self.stt_cb)
@@ -478,6 +484,19 @@ class WaterDiveWindow(QWidget):
         self.ptt_cb.currentTextChanged.connect(self._on_ptt_key_changed)
         row2.addWidget(self.ptt_cb)
         d_lay.addLayout(row2)
+
+        stt_url_row = QHBoxLayout()
+        self.stt_url_label = QLabel("STT URL:")
+        stt_url_row.addWidget(self.stt_url_label)
+        self.stt_url_edit = QLineEdit()
+        self.stt_url_edit.setPlaceholderText("http://127.0.0.1:8080/v1/audio/transcriptions (whisper.cpp / Speaches / LocalAI)")
+        self.stt_url_edit.setText(self.config.stt_url)
+        self.stt_url_edit.textChanged.connect(lambda txt: setattr(self.transcriber, "url", txt.strip()))
+        stt_url_row.addWidget(self.stt_url_edit, 1)
+        is_local_stt = self.config.stt_engine == "local"
+        self.stt_url_label.setVisible(is_local_stt)
+        self.stt_url_edit.setVisible(is_local_stt)
+        d_lay.addLayout(stt_url_row)
 
         row3 = QHBoxLayout()
         self.dry_run_cb = QCheckBox("Dry-run (safe, no OS input)")
@@ -545,6 +564,10 @@ class WaterDiveWindow(QWidget):
 
     def _on_stt_engine_changed(self, engine: str) -> None:
         self.transcriber.engine = engine
+        is_local = engine == "local"
+        if hasattr(self, "stt_url_label"):
+            self.stt_url_label.setVisible(is_local)
+            self.stt_url_edit.setVisible(is_local)
         self._refresh_status_line()
 
     def _start_hotkey_listener(self, key_name: str) -> None:
@@ -593,7 +616,7 @@ class WaterDiveWindow(QWidget):
         if is_on and gm in GAME_MODE_PRESETS:
             w, h, q = GAME_MODE_PRESETS[gm]
             self.speed_cb.setCurrentText("fast")
-            self._append_log(f"[GAME MODE] {gm} ({w}x{h}, q={q}, speed=fast, no confirm prompts)")
+            self._append_log(f"[GAME MODE] {gm} ({w}x{h}, q={q}, speed=fast, steps=unlimited, no confirm prompts)")
         else:
             self._append_log(f"[GAME MODE] off ({self.config.max_image_width}x{self.config.max_image_height})")
         self._refresh_status_line()
@@ -609,8 +632,9 @@ class WaterDiveWindow(QWidget):
         hk_msg = self._hotkey_listener.status_message if self._hotkey_listener else "off"
         gm = self.game_cb.currentText().strip().lower() if hasattr(self, "game_cb") else self.config.game_mode
         rw, rh, _rq = GAME_MODE_PRESETS.get(gm, (self.config.max_image_width, self.config.max_image_height, self.config.jpeg_quality))
+        steps_lbl = "unlimited" if gm != "off" else str(self.steps_sb.value())
         self.status_line.setText(
-            f"Session: {session} | Res: {rw}x{rh} ({gm}) | Gemini: {g_ok} | Claude: {c_ok} | Mic: {mic_ok} | STT: {stt_eng} | TTS: {tts_eng} | Tap: {hk_msg} | Stop: Esc×2"
+            f"Session: {session} | Res: {rw}x{rh} ({gm}, steps={steps_lbl}) | Gemini: {g_ok} | Claude: {c_ok} | Mic: {mic_ok} | STT: {stt_eng} | TTS: {tts_eng} | Tap: {hk_msg} | Stop: Esc×2"
         )
 
     def _position_bottom_center(self) -> None:
@@ -702,13 +726,20 @@ class WaterDiveWindow(QWidget):
 
             self._set_state("transcribing")
             self._append_log("[MIC] Transcribing audio…")
-            threading.Thread(target=self._transcribe_worker, args=(wav_bytes,), daemon=True).start()
+            gen = self._task_gen
+            threading.Thread(target=self._transcribe_worker, args=(wav_bytes, gen), daemon=True).start()
 
-    def _transcribe_worker(self, wav_bytes: bytes) -> None:
+    def _transcribe_worker(self, wav_bytes: bytes, gen: int | None = None) -> None:
+        if gen is None:
+            gen = self._task_gen
         try:
             text = self.transcriber.transcribe(wav_bytes)
+            if gen != self._task_gen:
+                return
             self._bridge.transcript_sig.emit(text)
         except Exception as exc:
+            if gen != self._task_gen:
+                return
             self._bridge.log_sig.emit(f"[STT ERR] {exc}")
             self._bridge.state_sig.emit("idle")
 
@@ -728,6 +759,7 @@ class WaterDiveWindow(QWidget):
             mw, mh, jq = GAME_MODE_PRESETS[gm]
         else:
             mw, mh, jq = self.config.max_image_width, self.config.max_image_height, self.config.jpeg_quality
+        stt_url = self.stt_url_edit.text().strip() if hasattr(self, "stt_url_edit") else self.config.stt_url
         return Config(
             provider=self.provider_cb.currentText().strip().lower(),
             model=self.model_cb.currentText().strip(),
@@ -748,6 +780,9 @@ class WaterDiveWindow(QWidget):
             tts_engine=self.tts_cb.currentText().strip().lower(),
             piper_model=self.config.piper_model,
             stt_engine=self.stt_cb.currentText().strip().lower(),
+            stt_url=stt_url or self.config.stt_url,
+            stt_model=self.config.stt_model,
+            stt_api_key=self.config.stt_api_key,
             ptt_key=self._ptt_key,
             overlay_enabled=self.overlay_cb.isChecked(),
             narrate_actions=self.config.narrate_actions,
@@ -775,6 +810,8 @@ class WaterDiveWindow(QWidget):
         audio_bytes: bytes | None = None,
         audio_mime: str = "audio/wav",
     ) -> None:
+        self._task_gen += 1
+        gen = self._task_gen
         cfg = self._build_runtime_config()
         self.overlay.set_monitor(cfg.monitor)
         if prompt:
@@ -784,14 +821,30 @@ class WaterDiveWindow(QWidget):
         if not self.drawer.isVisible():
             self.status_dot.set_state("thinking")
 
+        def _log_bridge(msg: str) -> None:
+            if gen == self._task_gen:
+                self._bridge.log_sig.emit(msg)
+
+        def _text_bridge(txt: str) -> None:
+            if gen == self._task_gen:
+                self._bridge.text_sig.emit(txt)
+
+        def _state_bridge(st: str) -> None:
+            if gen == self._task_gen:
+                self._bridge.state_sig.emit(st)
+
         def _confirm_bridge(action: Action, reason: str) -> bool:
+            if gen != self._task_gen:
+                return False
             self._confirm_event.clear()
             self._confirm_result = False
             self._bridge.confirm_sig.emit(action.summary(), reason)
             self._confirm_event.wait(timeout=120)
-            return self._confirm_result
+            return self._confirm_result and gen == self._task_gen
 
         def _annotate_bridge(action: Action) -> None:
+            if gen != self._task_gen:
+                return
             label = action.intent or action.summary()
             if action.region is not None:
                 x0, y0, x1, y1 = action.region
@@ -799,25 +852,26 @@ class WaterDiveWindow(QWidget):
             elif action.x is not None and action.y is not None:
                 self._bridge.annotate_point_sig.emit(action.x, action.y, label)
 
-        self._engine = WaterDiveEngine(
+        engine = WaterDiveEngine(
             cfg,
             backend=create_backend(cfg),
             tts=self.tts,
-            on_log=self._bridge.log_sig.emit,
-            on_text=self._bridge.text_sig.emit,
+            on_log=_log_bridge,
+            on_text=_text_bridge,
             on_annotate=_annotate_bridge,
-            on_state=self._bridge.state_sig.emit,
+            on_state=_state_bridge,
             confirm_callback=_confirm_bridge,
         )
+        self._engine = engine
 
         def _runner() -> None:
             try:
-                assert self._engine is not None
-                self._engine.run(prompt, audio_bytes=audio_bytes, audio_mime=audio_mime)
+                engine.run(prompt, audio_bytes=audio_bytes, audio_mime=audio_mime)
             except Exception:
                 pass
             finally:
-                self._bridge.run_finished_sig.emit()
+                if gen == self._task_gen:
+                    self._bridge.run_finished_sig.emit()
 
         self._worker = threading.Thread(target=_runner, name="waterdive-agent", daemon=True)
         self._worker.start()
@@ -838,6 +892,7 @@ class WaterDiveWindow(QWidget):
         self._resize_anchored()
 
     def _on_stop(self) -> None:
+        self._task_gen += 1
         if self.recorder.is_recording:
             self.recorder.stop()
             self.mic_btn.setObjectName("")

@@ -183,8 +183,10 @@ class DisplayBackend(ABC):
     def cursor_position(self) -> tuple[int, int]:
         return self._last_cursor
 
-    def execute(self, action: Action, *, dry_run: bool = True) -> ActionResult:
+    def execute(self, action: Action, *, dry_run: bool = True, stop_event: Any = None) -> ActionResult:
         """Execute an action (or simulate it safely when dry_run=True)."""
+        if stop_event is not None and stop_event.is_set():
+            return ActionResult(ok=False, message="stopped by user", is_error=True)
         if action.kind == "screenshot":
             return ActionResult(ok=True, message="captured screenshot", frame=self.capture())
         if action.kind == "zoom":
@@ -199,7 +201,11 @@ class DisplayBackend(ABC):
 
             secs = max(0.0, min(30.0, float(action.seconds)))
             if not dry_run:
-                time.sleep(secs)
+                if stop_event is not None:
+                    if stop_event.wait(timeout=secs):
+                        return ActionResult(ok=False, message="stopped during wait", is_error=True)
+                else:
+                    time.sleep(secs)
             return ActionResult(ok=True, message=f"waited {secs:.2f}s")
         if action.kind == "annotate":
             return ActionResult(ok=True, message=action.text or action.intent or "annotated")
