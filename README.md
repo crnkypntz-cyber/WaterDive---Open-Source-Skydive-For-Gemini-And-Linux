@@ -125,17 +125,12 @@ Switch between `Safe` and `LIVE` anytime by clicking the **`Safe` / `LIVE`** but
 ### 1. Clone 
 
 ```bash
-git clone https://github.com/crnkypntz-cyber/WaterDive---Open-Source-Skydive-For-Gemini-And-Linux.git
-cd WaterDive---Open-Source-Skydive-For-Gemini-And-Linux
+❯ git clone https://github.com/crnkypntz-cyber/WaterDive---Open-Source-Skydive-For-Gemini-And-Linux.git
+  cd WaterDive---Open-Source-Skydive-For-Gemini-And-Linux
 
-python3 -m venv .venv
-source .venv/bin/activate          # bash / zsh
-# source .venv/bin/activate.fish   # fish (e.g. CachyOS default)
-pip install --upgrade pip
-pip install -r requirements.txt
-
-# Or install packages directly without requirements.txt:
-pip install google-genai anthropic pyside6 mss pillow sounddevice numpy evdev
+  python3 -m venv .venv
+  source .venv/bin/activate.fish
+  pip install -r requirements.txt
 ```
 
 ### 2. Choose Cloud API key(s), Local AI, or both
@@ -150,6 +145,10 @@ nano .env
 
 # Or edit with vim:
 vim .env
+# start
+        python waterdive_wayland.py
+# start ydtool for input in wayland
+set -Ux YDOTOOL_SOCKET /run/user/(id -u)/.ydotool_socket
 ```
 
 Or export your Gemini key directly in **fish**:
